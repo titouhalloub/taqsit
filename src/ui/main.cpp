@@ -472,7 +472,7 @@ private:
             reverseButton->setEnabled(false);
         };
         refresh();
-        connect(table, &QTableWidget::itemSelectionChanged, &dialog, [table, reverseButton] {
+        connect(table, &QTableWidget::itemSelectionChanged, &dialog, [table, reverseButton, receiptButton] {
             const int row = table->currentRow();
             reverseButton->setEnabled(row >= 0 && table->item(row, 6) &&
                 table->item(row, 6)->data(Qt::UserRole).toString() == QStringLiteral("posted"));
