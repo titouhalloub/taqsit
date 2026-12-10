@@ -33,7 +33,17 @@ struct ObligationSettlementRequest {
     std::string notes;
 };
 
-struct PaymentListItem {\n    std::int64_t id;\n    std::string receiptNumber;\n    std::string paidAt;\n    std::string beneficiaryName;\n    std::string contractNumber;\n    Money amount;\n    std::string status;\n};\n\nstruct ObligationListItem {
+struct PaymentListItem {
+    std::int64_t id;
+    std::string receiptNumber;
+    std::string paidAt;
+    std::string beneficiaryName;
+    std::string contractNumber;
+    Money amount;
+    std::string status;
+};
+
+struct ObligationListItem {
     std::int64_t id;
     std::int64_t contractId;
     std::string contractNumber;
@@ -63,7 +73,8 @@ public:
     // exactly one shortfall treatment and is committed atomically.
     InstallmentPaymentResult postInstallmentPayment(const InstallmentPaymentRequest& request);
 
-    std::vector<ObligationListItem> listObligations(ObligationKind kind) const;\n    std::vector<PaymentListItem> listPayments() const;
+    std::vector<ObligationListItem> listObligations(ObligationKind kind) const;
+    std::vector<PaymentListItem> listPayments() const;
 
     // Deferred debts and arrears can be settled through multiple payments.
     ObligationSettlementResult postObligationSettlement(
