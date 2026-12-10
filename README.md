@@ -38,4 +38,4 @@ See [Project requirements](docs/requirements.md), [Architecture](docs/architectu
 
 ## Development status
 
-The C++/SQLite application core and automated tests are in place. An initial Qt Widgets desktop screen now supports Arabic RTL beneficiary listing and creation. The desktop target is built in CI when Qt 5.15 Widgets is available. Contract, payment, reporting, backup, and Android screens remain in progress. Platform compatibility—especially Windows 7 x86—will be claimed only after reproducible builds and tests on the target operating systems.
+The C++/SQLite application core and automated tests are in place. The Qt Widgets desktop screen now supports Arabic RTL beneficiary listing, creation, audited archival, contract creation, and installment schedule viewing. The desktop target is built in CI when Qt 5.15 Widgets is available. Contract, payment, reporting, backup, and Android screens remain in progress. Platform compatibility—especially Windows 7 x86—will be claimed only after reproducible builds and tests on the target operating systems.
