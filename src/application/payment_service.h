@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace taqsit {
 
@@ -32,6 +33,17 @@ struct ObligationSettlementRequest {
     std::string notes;
 };
 
+struct ObligationListItem {
+    std::int64_t id;
+    std::int64_t contractId;
+    std::string contractNumber;
+    std::string beneficiaryName;
+    Money originalAmount;
+    Money settledAmount;
+    Money outstandingAmount;
+    std::string status;
+};
+
 struct ObligationSettlementResult {
     std::int64_t paymentId;
     Money outstandingAfter;
@@ -50,6 +62,8 @@ public:
     // Posts one payment against one installment. A partial payment requires
     // exactly one shortfall treatment and is committed atomically.
     InstallmentPaymentResult postInstallmentPayment(const InstallmentPaymentRequest& request);
+
+    std::vector<ObligationListItem> listObligations(ObligationKind kind) const;
 
     // Deferred debts and arrears can be settled through multiple payments.
     ObligationSettlementResult postObligationSettlement(
