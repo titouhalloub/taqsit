@@ -229,6 +229,16 @@ CREATE TRIGGER validate_installment_adjustment_insert BEFORE INSERT ON installme
   END;
 END;
 )SQL";
+const char* kMigration3 = R"SQL(
+CREATE TABLE payment_reversals (
+    id INTEGER PRIMARY KEY,
+    payment_id INTEGER NOT NULL UNIQUE REFERENCES payments(id),
+    reason TEXT NOT NULL CHECK(length(trim(reason)) > 0),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_payment_reversals_payment ON payment_reversals(payment_id);
+)SQL";
+
 std::string errorMessage(sqlite3* db, const std::string& prefix) {
     return prefix + ": " + (db ? sqlite3_errmsg(db) : "SQLite unavailable");
 }
@@ -278,7 +288,7 @@ std::int64_t Database::scalarInt(const std::string& sql) const {
 
 void Database::migrate() {
     auto version = scalarInt("PRAGMA user_version;");
-    if (version > 2) throw std::runtime_error("Database schema is newer than this Taqsit build");
+    if (version > 3) throw std::runtime_error("Database schema is newer than this Taqsit build");
     if (version == 0) {
         execute("BEGIN IMMEDIATE;");
         try {
@@ -296,6 +306,17 @@ void Database::migrate() {
         try {
             execute(kMigration2);
             execute("PRAGMA user_version = 2;");
+            execute("COMMIT;");
+        } catch (...) {
+            try { execute("ROLLBACK;"); } catch (...) {}
+            throw;
+        }
+    }
+    if (version < 3) {
+        execute("BEGIN IMMEDIATE;");
+        try {
+            execute(kMigration3);
+            execute("PRAGMA user_version = 3;");
             execute("COMMIT;");
         } catch (...) {
             try { execute("ROLLBACK;"); } catch (...) {}
