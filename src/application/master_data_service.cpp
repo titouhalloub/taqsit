@@ -221,7 +221,7 @@ std::vector<InstallmentListItem> ContractService::listInstallments(std::int64_t 
         "i.scheduled_amount_dzd + COALESCE((SELECT SUM(a.amount_dzd) FROM installment_adjustments a "
         "WHERE a.installment_id=i.id AND a.status='active' AND a.amount_dzd<0),0), "
         "i.paid_amount_dzd, i.status FROM installments i WHERE i.contract_id=? ORDER BY i.sequence_number"
-        "FROM installments WHERE contract_id=? ORDER BY sequence_number");
+        );
     query.integer(1, contractId);
     std::vector<InstallmentListItem> result;
     while (query.row()) {
