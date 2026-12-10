@@ -12,6 +12,7 @@ add_library(taqsit_domain
     src/domain/installment_schedule.cpp
     src/domain/shortfall_treatment.cpp
     src/application/payment_service.cpp
+    src/application/master_data_service.cpp
     src/storage/database.cpp
 )
 target_include_directories(taqsit_domain PUBLIC src)
