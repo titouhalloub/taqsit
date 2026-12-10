@@ -194,6 +194,10 @@ int main() {
     beneficiaries.setActiveLimit(1);
     const auto firstBeneficiary = beneficiaries.create(NewBeneficiary{"Customer One","555","Address","2027-01-01"});
     assert(firstBeneficiary.beneficiaryNumber == "B-000001");
+    auto listedBeneficiaries = beneficiaries.list();
+    assert(listedBeneficiaries.size() == 1);
+    assert(listedBeneficiaries.front().fullName == "Customer One");
+    assert(listedBeneficiaries.front().status == "active");
     rejected = false;
     try { (void)beneficiaries.create(NewBeneficiary{"Customer Two","","","2027-01-02"}); }
     catch (const std::invalid_argument&) { rejected = true; }
