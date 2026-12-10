@@ -1,6 +1,7 @@
 #include "domain/date.h"
 #include "domain/installment_schedule.h"
 #include "domain/money.h"
+#include "domain/shortfall_treatment.h"
 
 #include <cassert>
 #include <cstdint>
