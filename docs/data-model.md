@@ -1,6 +1,6 @@
 # Data model (initial proposal)
 
-All amounts are integer DZD stored in SQLite INTEGER columns. All tables use stable primary keys. The first SQLite schema is implemented in `src/storage/database.cpp`; `PRAGMA user_version` records schema version 1 and migration runs transactionally.
+All amounts are integer DZD stored in SQLite INTEGER columns. All tables use stable primary keys. The SQLite schema is implemented in `src/storage/database.cpp`; `PRAGMA user_version` records schema version 2 and migrations run transactionally.
 
 ## Core tables
 
@@ -64,6 +64,17 @@ Key/value settings including active-beneficiary limit, locale, and receipt/repor
 - created_at
 
 SQLite insert/update triggers currently validate that allocation targets exist and belong to the same contract as the payment. Application services must additionally enforce available balances and total allocation reconciliation. Total active allocations for a payment must equal its amount, except for an explicitly modelled unallocated-credit workflow (not part of the initial scope).
+
+### installment_adjustments
+- id
+- installment_id (FK)
+- shortfall_event_id (FK)
+- amount_dzd (signed; negative reclassifies the source obligation, positive records the transfer destination)
+- kind
+- status
+- created_at
+
+For a transfer, the destination installment's scheduled amount is increased and the positive adjustment preserves the audit trail. Outstanding installment balances use the scheduled amount, negative active reclassifications, and posted payment allocations. Positive transfer-in rows are audit evidence and are not added a second time to the balance.
 
 ### shortfall_events
 - id
