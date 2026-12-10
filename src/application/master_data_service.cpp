@@ -217,7 +217,10 @@ std::vector<ContractListItem> ContractService::listForBeneficiary(std::int64_t b
 std::vector<InstallmentListItem> ContractService::listInstallments(std::int64_t contractId) const {
     if (contractId <= 0) throw std::invalid_argument("Contract ID must be positive");
     Stmt query(database_.handle(),
-        "SELECT id, sequence_number, due_date, scheduled_amount_dzd, paid_amount_dzd, status "
+        "SELECT i.id, i.sequence_number, i.due_date, "
+        "i.scheduled_amount_dzd + COALESCE((SELECT SUM(a.amount_dzd) FROM installment_adjustments a "
+        "WHERE a.installment_id=i.id AND a.status='active' AND a.amount_dzd<0),0), "
+        "i.paid_amount_dzd, i.status FROM installments i WHERE i.contract_id=? ORDER BY i.sequence_number"
         "FROM installments WHERE contract_id=? ORDER BY sequence_number");
     query.integer(1, contractId);
     std::vector<InstallmentListItem> result;
