@@ -6,7 +6,7 @@
 #include "application/master_data_service.h"
 #include "storage/database.h"
 
-#include <cassert>
+#include <cassert>\n#include <cstdio>
 #include <cstdint>
 #include <iostream>
 #include <stdexcept>
