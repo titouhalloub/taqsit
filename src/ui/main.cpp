@@ -45,6 +45,7 @@ QString statusText(const std::string& value) {
     if (value == "unpaid") return QStringLiteral("غير مدفوع");
     if (value == "partial") return QStringLiteral("مدفوع جزئياً");
     if (value == "paid") return QStringLiteral("مدفوع");
+    if (value == "settled") return QStringLiteral("مسدد بالكامل");
     if (value == "closed") return QStringLiteral("مؤرشف");
     return QString::fromStdString(value);
 }
