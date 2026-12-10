@@ -257,6 +257,16 @@ int main() {
     assert(masterDb.scalarInt("SELECT SUM(scheduled_amount_dzd) FROM installments WHERE contract_id=1;") == 10000);
     assert(masterDb.scalarInt("SELECT scheduled_amount_dzd FROM installments WHERE contract_id=1 AND sequence_number=1;") == 3334);
     assert(masterDb.scalarInt("SELECT COUNT(*) FROM installments WHERE contract_id=1 AND due_date IN ('2027-02-28','2027-03-31');") == 2);
+
+    const auto cashContract = contracts.create(NewContract{
+        firstBeneficiary.id,"Paid in full",Money(5000),Money(5000),3,Date{2027,2,1}});
+    assert(masterDb.scalarInt("SELECT status='completed' FROM contracts WHERE id=" + std::to_string(cashContract.id) + ";") == 1);
+    assert(masterDb.scalarInt("SELECT COUNT(*) FROM installments WHERE contract_id=" + std::to_string(cashContract.id) + " AND status='paid';") == 3);
+    rejected = false;
+    try { (void)contracts.create(NewContract{firstBeneficiary.id,"Zero price",Money(0),Money(0),1,Date{2027,2,1}}); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    assert(rejected);
+
     beneficiaries.close(firstBeneficiary.id,"Customer account closed by operator");
     listedBeneficiaries = beneficiaries.list();
     assert(listedBeneficiaries.front().status == "closed");
