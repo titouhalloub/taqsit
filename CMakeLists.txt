@@ -8,6 +8,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_library(taqsit_domain
     src/domain/date.cpp
     src/domain/installment_schedule.cpp
+    src/domain/shortfall_treatment.cpp
 )
 target_include_directories(taqsit_domain PUBLIC src)
 
