@@ -40,7 +40,7 @@ Key/value settings including active-beneficiary limit, locale, and receipt/repor
 - sequence_number
 - due_date
 - scheduled_amount_dzd
-- paid_amount_dzd (derived or maintained transactionally; one strategy must be selected consistently)
+- paid_amount_dzd (maintained transactionally with allocations)
 - status
 - unique(contract_id, sequence_number)
 
@@ -76,8 +76,6 @@ SQLite insert/update triggers currently validate that allocation targets exist a
 - created_at
 
 The matching `deferred_debts` or `arrears` row points back to the event through its unique `source_shortfall_event_id`. A transfer instead stores its explicitly selected `target_installment_id`. The event's CHECK constraint requires the transfer target and forbids it for the other two treatments; the source payment is unique so one payment cannot create duplicate shortfall events.
-- status
-- created_at
 
 Exactly one treatment target is valid for each event. For transfer, the target installment is operator-selected and must be valid. The event must not increase the original installment's outstanding amount after its shortfall has been transferred.
 
