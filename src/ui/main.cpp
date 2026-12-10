@@ -16,6 +16,11 @@
 #include <QPrinter>
 #include <QTextDocument>
 #include <QPageSize>
+#include <QPageLayout>
+#include <QScrollArea>
+#include <QFrame>
+#include <QFont>
+#include <QTimer>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -72,13 +77,67 @@ public:
     explicit MainWindow(taqsit::Database& database)
         : database_(database), beneficiaries_(database), contracts_(database) {
         setWindowTitle(QStringLiteral("تقسيط — إدارة المبيعات بالتقسيط والتحصيل"));
-        resize(1180, 760);
+        resize(1280, 820);
+        setMinimumSize(980, 640);
         setLayoutDirection(Qt::RightToLeft);
+        setStyleSheet(QStringLiteral(R"(
+            QWidget { font-family: "Segoe UI", "Tahoma", sans-serif; font-size: 10pt; color: #243247; }
+            QDialog, QWidget#taqsitContent { background: #f4f7fb; }
+            QLabel { background: transparent; }
+            QPushButton {
+                background: #ffffff; color: #24415f; border: 1px solid #d7e1ec;
+                border-radius: 8px; padding: 9px 15px; min-height: 20px; font-weight: 600;
+            }
+            QPushButton:hover { background: #eaf2fb; border-color: #9bb8d4; }
+            QPushButton:pressed { background: #dce9f6; }
+            QPushButton:disabled { color: #9aa8b7; background: #edf1f5; border-color: #e2e8ef; }
+            QLineEdit, QComboBox, QDateEdit, QSpinBox {
+                background: #ffffff; border: 1px solid #ccd8e5; border-radius: 7px;
+                padding: 7px 9px; min-height: 20px; selection-background-color: #2f6f9f;
+            }
+            QLineEdit:focus, QComboBox:focus, QDateEdit:focus, QSpinBox:focus { border: 1px solid #3b82a8; }
+            QTableWidget {
+                background: #ffffff; alternate-background-color: #f6f9fc;
+                border: 1px solid #dce5ee; border-radius: 8px; gridline-color: #edf1f5;
+                selection-background-color: #dcecf8; selection-color: #173b59;
+            }
+            QTableWidget::item { padding: 7px; }
+            QHeaderView::section {
+                background: #eaf0f6; color: #344b63; border: 0;
+                border-bottom: 1px solid #d6e0ea; padding: 9px; font-weight: 700;
+            }
+            QScrollArea { border: 0; background: transparent; }
+            QGroupBox { border: 1px solid #dce5ee; border-radius: 10px; margin-top: 12px; padding: 12px; font-weight: 700; }
+            QGroupBox::title { subcontrol-origin: margin; right: 12px; padding: 0 6px; color: #315875; }
+        )"));
 
-        auto* root = new QVBoxLayout(this);
+        auto* windowLayout = new QVBoxLayout(this);
+        windowLayout->setContentsMargins(0, 0, 0, 0);
+        auto* scroll = new QScrollArea(this);
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        auto* content = new QWidget(scroll);
+        content->setObjectName(QStringLiteral("taqsitContent"));
+        content->setLayoutDirection(Qt::RightToLeft);
+        auto* root = new QVBoxLayout(content);
+        root->setContentsMargins(22, 18, 22, 24);
+        root->setSpacing(14);
+        scroll->setWidget(content);
+        windowLayout->addWidget(scroll);
+
+        auto* brandTitle = new QLabel(QStringLiteral("تقسيط"));
+        brandTitle->setStyleSheet(QStringLiteral("font-size: 25px; font-weight: 800; color: #173b59; padding: 2px 4px;"));
+        auto* brandSubtitle = new QLabel(QStringLiteral("إدارة المبيعات بالتقسيط والتحصيل — لوحة العمل"));
+        brandSubtitle->setStyleSheet(QStringLiteral("font-size: 10pt; color: #718096; padding: 0 4px 5px 4px;"));
+        root->addWidget(brandTitle);
+        root->addWidget(brandSubtitle);
+
         dashboardLabel_ = new QLabel(this);
         dashboardLabel_->setAlignment(Qt::AlignCenter);
-        dashboardLabel_->setStyleSheet(QStringLiteral("font-size: 15px; font-weight: bold; padding: 10px; background: #eef3f8; border-radius: 6px;"));
+        dashboardLabel_->setWordWrap(true);
+        dashboardLabel_->setStyleSheet(QStringLiteral(
+            "font-size: 11pt; font-weight: 700; color: #173b59; padding: 15px 18px;"
+            "background: #e8f1f8; border: 1px solid #d2e1ee; border-radius: 10px;"));
         root->addWidget(dashboardLabel_);
         auto* beneficiaryActions = new QHBoxLayout;
         auto* addBeneficiaryButton = new QPushButton(QStringLiteral("إضافة مستفيد"));
@@ -91,16 +150,19 @@ public:
         auto* settingsButton = new QPushButton(QStringLiteral("الإعدادات"));
         beneficiaryActions->addWidget(addBeneficiaryButton);
         beneficiaryActions->addWidget(archiveButton_);
-        beneficiaryActions->addStretch();
         beneficiaryActions->addWidget(addContractButton);
         beneficiaryActions->addWidget(postPaymentButton);
         beneficiaryActions->addWidget(paymentHistoryButton);
-        beneficiaryActions->addWidget(reportsButton);
-        beneficiaryActions->addWidget(backupButton);
-        beneficiaryActions->addWidget(settingsButton);
         root->addLayout(beneficiaryActions);
+        auto* adminActions = new QHBoxLayout;
+        adminActions->addWidget(reportsButton);
+        adminActions->addWidget(backupButton);
+        adminActions->addWidget(settingsButton);
+        adminActions->addStretch();
+        root->addLayout(adminActions);
 
-        auto* beneficiaryTitle = new QLabel(QStringLiteral("المستفيدون"));
+        auto* beneficiaryTitle = new QLabel(QStringLiteral("01  |  المستفيدون"));
+        beneficiaryTitle->setStyleSheet(QStringLiteral("font-size: 13pt; font-weight: 800; color: #315875; padding-top: 5px;"));
         root->addWidget(beneficiaryTitle);
         beneficiariesTable_ = makeTable(
             {QStringLiteral("الرقم"), QStringLiteral("الاسم"), QStringLiteral("الهاتف"),
@@ -108,7 +170,8 @@ public:
         beneficiariesTable_->setMaximumHeight(245);
         root->addWidget(beneficiariesTable_);
 
-        auto* contractTitle = new QLabel(QStringLiteral("عقود المستفيد المحدد"));
+        auto* contractTitle = new QLabel(QStringLiteral("02  |  عقود المستفيد المحدد"));
+        contractTitle->setStyleSheet(QStringLiteral("font-size: 13pt; font-weight: 800; color: #315875; padding-top: 5px;"));
         root->addWidget(contractTitle);
         contractsTable_ = makeTable(
             {QStringLiteral("رقم العقد"), QStringLiteral("السلعة / الخدمة"),
@@ -117,19 +180,21 @@ public:
         contractsTable_->setMaximumHeight(210);
         root->addWidget(contractsTable_);
 
-        root->addWidget(new QLabel(QStringLiteral("جدول أقساط العقد المحدد")));
+        auto* installmentsTitle = new QLabel(QStringLiteral("03  |  جدول أقساط العقد المحدد"));
+        installmentsTitle->setStyleSheet(QStringLiteral("font-size: 13pt; font-weight: 800; color: #315875; padding-top: 5px;"));
+        root->addWidget(installmentsTitle);
         installmentsTable_ = makeTable(
             {QStringLiteral("القسط"), QStringLiteral("تاريخ الاستحقاق"),
              QStringLiteral("المبلغ"), QStringLiteral("المدفوع"), QStringLiteral("الحالة")});
         root->addWidget(installmentsTable_);
 
         auto* obligationActions = new QHBoxLayout;
-        auto* obligationKind = new QComboBox(this);
-        obligationKind->addItem(QStringLiteral("الديون المستقلة"), static_cast<int>(taqsit::ObligationKind::DeferredDebt));
-        obligationKind->addItem(QStringLiteral("المتأخرات"), static_cast<int>(taqsit::ObligationKind::Arrears));
+        obligationKind_ = new QComboBox(this);
+        obligationKind_->addItem(QStringLiteral("الديون المستقلة"), static_cast<int>(taqsit::ObligationKind::DeferredDebt));
+        obligationKind_->addItem(QStringLiteral("المتأخرات"), static_cast<int>(taqsit::ObligationKind::Arrears));
         auto* settleButton = new QPushButton(QStringLiteral("تسديد الالتزام المحدد"));
         obligationActions->addWidget(new QLabel(QStringLiteral("عرض الالتزامات:")));
-        obligationActions->addWidget(obligationKind);
+        obligationActions->addWidget(obligationKind_);
         obligationActions->addWidget(settleButton);
         obligationActions->addStretch();
         root->addLayout(obligationActions);
@@ -137,10 +202,19 @@ public:
             QStringLiteral("الأصل"), QStringLiteral("المسدد"), QStringLiteral("المتبقي"), QStringLiteral("الحالة")});
         root->addWidget(obligationsTable_);
 
-        connect(obligationKind, qOverload<int>(&QComboBox::currentIndexChanged), this,
-            [this, obligationKind] { refreshObligations(static_cast<taqsit::ObligationKind>(obligationKind->currentData().toInt())); });
+        auto* obligationHint = new QLabel(QStringLiteral(
+            "الدين المستقل: نقص أُعيد تصنيفه كدين منفصل عن جدول الأقساط.   "
+            "المتأخرات: مبلغ بقي غير مسدد من قسط سابق ويُتابع في سجل المتأخرات."));
+        obligationHint->setWordWrap(true);
+        obligationHint->setStyleSheet(QStringLiteral("color: #718096; padding: 2px 4px;"));
+        root->addWidget(obligationHint);
+        obligationsSummary_ = new QLabel(this);
+        obligationsSummary_->setStyleSheet(QStringLiteral("color: #315875; font-weight: 700; padding: 3px 4px;"));
+        root->addWidget(obligationsSummary_);
+        connect(obligationKind_, qOverload<int>(&QComboBox::currentIndexChanged), this,
+            [this] { refreshObligations(static_cast<taqsit::ObligationKind>(obligationKind_->currentData().toInt())); });
         connect(settleButton, &QPushButton::clicked, this,
-            [this, obligationKind] { settleObligation(static_cast<taqsit::ObligationKind>(obligationKind->currentData().toInt())); });
+            [this] { settleObligation(static_cast<taqsit::ObligationKind>(obligationKind_->currentData().toInt())); });
 
         connect(addBeneficiaryButton, &QPushButton::clicked, this, [this] { addBeneficiary(); });
         connect(archiveButton_, &QPushButton::clicked, this, [this] { archiveBeneficiary(); });
@@ -155,6 +229,11 @@ public:
         refreshBeneficiaries();
         refreshObligations(taqsit::ObligationKind::DeferredDebt);
         refreshDashboard();
+        // Refresh once the window has entered the event loop; this avoids a stale
+        // first paint of the obligations table on some Windows Qt builds.
+        QTimer::singleShot(0, this, [this] {
+            refreshObligations(static_cast<taqsit::ObligationKind>(obligationKind_->currentData().toInt()));
+        });
     }
 
 private:
@@ -349,7 +428,9 @@ private:
         try {
             taqsit::PaymentService payments(database_);
             const auto rows = payments.listObligations(kind);
+            obligationsTable_->clearSelection();
             obligationsTable_->setRowCount(static_cast<int>(rows.size()));
+            std::int64_t outstandingTotal = 0;
             for (int row = 0; row < static_cast<int>(rows.size()); ++row) {
                 const auto& item = rows[static_cast<std::size_t>(row)];
                 auto* identity = new QTableWidgetItem(QString::fromStdString(item.beneficiaryName));
@@ -363,7 +444,12 @@ private:
                 outstanding->setData(Qt::UserRole, static_cast<qlonglong>(item.outstandingAmount.dinars()));
                 obligationsTable_->setItem(row, 4, outstanding);
                 obligationsTable_->setItem(row, 5, new QTableWidgetItem(statusText(item.status)));
+                outstandingTotal += item.outstandingAmount.dinars();
             }
+            const QString kindLabel = kind == taqsit::ObligationKind::DeferredDebt
+                ? QStringLiteral("الديون المستقلة") : QStringLiteral("المتأخرات");
+            obligationsSummary_->setText(QStringLiteral("%1: %2 سجلّاً  |  إجمالي الرصيد المتبقي: %3")
+                .arg(kindLabel).arg(rows.size()).arg(moneyText(taqsit::Money(outstandingTotal))));
         } catch (const std::exception& error) {
             showError(QStringLiteral("تعذر تحميل الالتزامات"), error);
         }
@@ -512,8 +598,7 @@ private:
         connect(closeButton, &QPushButton::clicked, &dialog, &QDialog::accept);
         dialog.exec();
         refreshInstallments();
-        refreshObligations(taqsit::ObligationKind::DeferredDebt);
-        refreshObligations(taqsit::ObligationKind::Arrears);
+        refreshObligations(static_cast<taqsit::ObligationKind>(obligationKind_->currentData().toInt()));
         refreshDashboard();
     }
 
@@ -553,8 +638,8 @@ private:
             auto* group = new QGroupBox(QStringLiteral("معالجة النقص في القسط"), &dialog);
             auto* choices = new QVBoxLayout(group);
             auto* transfer = new QRadioButton(QStringLiteral("إضافة النقص إلى قسط آخر أختاره"), group);
-            auto* defer = new QRadioButton(QStringLiteral("تأجيل النقص كدين مستقل قابل للتسديد لاحقاً"), group);
-            auto* arrears = new QRadioButton(QStringLiteral("إبقاء النقص كمتأخرات دون ربطه بقسط آخر"), group);
+            auto* defer = new QRadioButton(QStringLiteral("تسجيل النقص كدين مستقل جديد (يظهر في قائمة الديون المستقلة)"), group);
+            auto* arrears = new QRadioButton(QStringLiteral("إبقاء النقص كمتأخرات من القسط الأصلي (يظهر في سجل المتأخرات)"), group);
             auto* target = new QComboBox(group);
             target->addItem(QStringLiteral("اختر القسط المستهدف..."), QVariant());
             for (const auto& item : installments) {
@@ -650,9 +735,17 @@ private:
         printer.setOutputFormat(QPrinter::PdfFormat);
         printer.setOutputFileName(outputPath);
         printer.setPageSize(QPageSize(QPageSize::A4));
+        printer.setPageMargins(QMarginsF(15, 16, 15, 16), QPageLayout::Millimeter);
         QTextDocument document;
+        document.setDefaultFont(QFont(QStringLiteral("Arial"), 10));
+        document.setPageSize(QPageSize(QPageSize::A4));
+        document.setDocumentMargin(12);
         document.setHtml(html);
         document.print(&printer);
+        if (printer.printerState() == QPrinter::Error) {
+            QMessageBox::critical(this, QStringLiteral("فشل التصدير"), QStringLiteral("تعذر إنشاء ملف PDF."));
+            return;
+        }
         QMessageBox::information(this, QStringLiteral("تم التصدير"), QStringLiteral("تم حفظ الملف في:\\n") + outputPath);
     }
 
@@ -680,10 +773,20 @@ private:
         filters->addWidget(refresh);
         root->addLayout(filters);
         auto* summary = new QLabel(&dialog);
+        summary->setWordWrap(true);
+        summary->setStyleSheet(QStringLiteral("background:#e8f1f8; color:#173b59; border:1px solid #d2e1ee; border-radius:8px; padding:12px; font-weight:700;"));
         root->addWidget(summary);
-        auto* table = makeTable({QStringLiteral("رقم الوصل"), QStringLiteral("التاريخ"),
+        auto* table = new QTableWidget(&dialog);
+        table->setColumnCount(6);
+        table->setHorizontalHeaderLabels({QStringLiteral("رقم الوصل"), QStringLiteral("التاريخ"),
             QStringLiteral("المستفيد"), QStringLiteral("العقد"), QStringLiteral("المبلغ"), QStringLiteral("الحالة")});
-        root->addWidget(table);
+        table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        table->setSelectionBehavior(QAbstractItemView::SelectRows);
+        table->setSelectionMode(QAbstractItemView::SingleSelection);
+        table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+        table->verticalHeader()->setVisible(false);
+        table->setMinimumHeight(320);
+        root->addWidget(table, 1);
         auto* actions = new QHBoxLayout;
         auto* pdf = new QPushButton(QStringLiteral("تصدير التقرير PDF"), &dialog);
         auto* close = new QPushButton(QStringLiteral("إغلاق"), &dialog);
@@ -715,9 +818,9 @@ private:
             table->setRowCount(0);
             qint64 postedTotal = 0, reversedTotal = 0;
             int row = 0;
-            QString html = QStringLiteral("<html><body dir='rtl'><h2>تقرير التحصيل — تقسيط</h2><p>الفترة: %1 إلى %2</p><table border='1' cellspacing='0' cellpadding='5' width='100%'><tr><th>الوصل</th><th>التاريخ</th><th>المستفيد</th><th>العقد</th><th>المبلغ</th><th>الحالة</th></tr>")
-                .arg(from->date().toString(Qt::ISODate), to->date().toString(Qt::ISODate));
-            while (sqlite3_step(query) == SQLITE_ROW) {
+            QString rowsHtml;
+            int stepResult = SQLITE_OK;
+            while ((stepResult = sqlite3_step(query)) == SQLITE_ROW) {
                 const auto textAt = [query](int col) {
                     const auto* value = sqlite3_column_text(query, col);
                     return QString::fromUtf8(value ? reinterpret_cast<const char*>(value) : "");
@@ -729,21 +832,85 @@ private:
                 table->insertRow(current);
                 const QStringList cells{textAt(0), textAt(1), textAt(2), textAt(3),
                     QString::number(static_cast<qlonglong>(amount)) + QStringLiteral(" دج"), statusText(state.toStdString())};
-                for (int col=0; col<cells.size(); ++col) table->setItem(current,col,new QTableWidgetItem(cells[col]));
-                html += QStringLiteral("<tr><td>%1</td><td>%2</td><td>%3</td><td>%4</td><td>%5</td><td>%6</td></tr>")
+                for (int col=0; col<cells.size(); ++col) {
+                    auto* cell = new QTableWidgetItem(cells[col]);
+                    if (col == 4) cell->setTextAlignment(Qt::AlignCenter);
+                    table->setItem(current,col,cell);
+                }
+                rowsHtml += QStringLiteral("<tr><td>%1</td><td>%2</td><td>%3</td><td>%4</td><td class='amount'>%5</td><td>%6</td></tr>")
                     .arg(cells[0].toHtmlEscaped(),cells[1].toHtmlEscaped(),cells[2].toHtmlEscaped(),
                          cells[3].toHtmlEscaped(),cells[4].toHtmlEscaped(),cells[5].toHtmlEscaped());
             }
             sqlite3_finalize(query);
-            html += QStringLiteral("</table><p>إجمالي الدفعات المسجلة: %1 دج</p><p>إجمالي الحركات المعكوسة: %2 دج</p></body></html>")
-                .arg(static_cast<qlonglong>(postedTotal)).arg(static_cast<qlonglong>(reversedTotal));
-            reportHtml = html;
-            summary->setText(QStringLiteral("عدد الحركات: %1     |     المحصل الفعلي: %2 دج     |     المعكوس: %3 دج")
+            if (stepResult != SQLITE_DONE)
+                throw std::runtime_error(sqlite3_errmsg(database_.handle()));
+
+            const auto period = from->date().toString("dd/MM/yyyy") + QStringLiteral(" — ") + to->date().toString("dd/MM/yyyy");
+            const QString emptyRow = row == 0
+                ? QStringLiteral("<tr><td colspan='6' class='empty'>لا توجد حركات ضمن الفترة المحددة.</td></tr>") : QString();
+            reportHtml = QStringLiteral(
+                "<html><head><meta charset='utf-8'><style>"
+                "body{font-family:Arial,'Tahoma',sans-serif;direction:rtl;color:#243247;font-size:10pt;}"
+                ".masthead{border-bottom:3px solid #315875;padding:0 0 14px 0;margin-bottom:18px;}"
+                ".brand{font-size:11pt;color:#54718a;font-weight:bold;}"
+                "h1{font-size:21pt;color:#173b59;margin:5px 0 3px 0;}"
+                ".subtitle{color:#718096;font-size:9pt;}"
+                ".meta{background:#f1f5f9;border:1px solid #dce5ee;padding:10px 13px;margin:14px 0;}"
+                ".cards{width:100%;border-collapse:separate;border-spacing:8px 0;margin:14px 0 18px 0;}"
+                ".cards td{background:#edf4f9;border:1px solid #dce7f0;padding:11px;width:33%;}"
+                ".metric-label{color:#61768a;font-size:8pt;}.metric{font-size:14pt;font-weight:bold;color:#173b59;margin-top:4px;}"
+                "table.data{width:100%;border-collapse:collapse;margin-top:12px;}"
+                "table.data th{background:#315875;color:#fff;padding:9px 7px;border:1px solid #315875;text-align:right;}"
+                "table.data td{padding:8px 7px;border:1px solid #dce5ee;}"
+                "table.data tr:nth-child(even){background:#f5f8fb;}.amount{font-weight:bold;white-space:nowrap;}"
+                ".empty{text-align:center;color:#718096;padding:22px!important;}"
+                ".footer{border-top:1px solid #dce5ee;margin-top:22px;padding-top:10px;color:#718096;font-size:8pt;}"
+                "</style></head><body dir='rtl'>"
+                "<div class='masthead'><div class='brand'>تقسيط | نظام إدارة المبيعات والتحصيل</div>"
+                "<h1>تقرير حركة التحصيل</h1><div class='subtitle'>كشف تفصيلي بالدفعات المسجلة والحركات المعكوسة</div></div>"
+                "<div class='meta'><b>الفترة:</b> %1 &nbsp;&nbsp; <b>نوع الحركات:</b> %2"
+                " &nbsp;&nbsp; <b>تاريخ إعداد التقرير:</b> %3</div>"
+                "<table class='cards'><tr>"
+                "<td><div class='metric-label'>عدد الحركات</div><div class='metric'>%4</div></td>"
+                "<td><div class='metric-label'>الدفعات المسجلة</div><div class='metric'>%5 دج</div></td>"
+                "<td><div class='metric-label'>الحركات المعكوسة</div><div class='metric'>%6 دج</div></td>"
+                "</tr></table>"
+                "<table class='data'><thead><tr><th>رقم الوصل</th><th>التاريخ</th><th>المستفيد</th>"
+                "<th>العقد</th><th>المبلغ</th><th>الحالة</th></tr></thead><tbody>%7%8</tbody></table>"
+                "<div class='footer'>هذا التقرير مستخرج من السجل المحلي لتطبيق تقسيط. "
+                "المبالغ بالدينار الجزائري (دج).</div></body></html>")
+                .arg(period.toHtmlEscaped(),
+                     status->currentText().toHtmlEscaped(),
+                     QDate::currentDate().toString("dd/MM/yyyy"),
+                     QString::number(row),
+                     QString::number(static_cast<qlonglong>(postedTotal)),
+                     QString::number(static_cast<qlonglong>(reversedTotal)),
+                     rowsHtml, emptyRow);
+            summary->setText(QStringLiteral("عدد الحركات: %1   |   الدفعات المسجلة: %2 دج   |   الحركات المعكوسة: %3 دج")
                 .arg(row).arg(static_cast<qlonglong>(postedTotal)).arg(static_cast<qlonglong>(reversedTotal)));
         };
         connect(refresh, &QPushButton::clicked, &dialog, [&] {
             try { load(); } catch (const std::exception& error) {
                 QMessageBox::critical(&dialog, QStringLiteral("تعذر إنشاء التقرير"), QString::fromUtf8(error.what()));
+            }
+        });
+        connect(status, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, [&] {
+            try { load(); } catch (const std::exception& error) {
+                QMessageBox::critical(&dialog, QStringLiteral("تعذر تحديث التقرير"), QString::fromUtf8(error.what()));
+            }
+        });
+        connect(from, &QDateEdit::dateChanged, &dialog, [&] {
+            if (from->date() <= to->date()) {
+                try { load(); } catch (const std::exception& error) {
+                    QMessageBox::critical(&dialog, QStringLiteral("تعذر تحديث التقرير"), QString::fromUtf8(error.what()));
+                }
+            }
+        });
+        connect(to, &QDateEdit::dateChanged, &dialog, [&] {
+            if (from->date() <= to->date()) {
+                try { load(); } catch (const std::exception& error) {
+                    QMessageBox::critical(&dialog, QStringLiteral("تعذر تحديث التقرير"), QString::fromUtf8(error.what()));
+                }
             }
         });
         connect(pdf, &QPushButton::clicked, &dialog, [&] {
@@ -807,8 +974,7 @@ private:
             try {
                 database_.restoreFrom(path.toStdString());
                 refreshBeneficiaries();
-                refreshObligations(taqsit::ObligationKind::DeferredDebt);
-                refreshObligations(taqsit::ObligationKind::Arrears);
+                refreshObligations(static_cast<taqsit::ObligationKind>(obligationKind_->currentData().toInt()));
                 refreshDashboard();
                 QMessageBox::information(this, QStringLiteral("اكتملت الاستعادة"), QStringLiteral("تم التحقق من النسخة واستعادة البيانات."));
             } catch (const std::exception& error) { showError(QStringLiteral("فشلت الاستعادة"), error); }
@@ -849,8 +1015,10 @@ private:
     QTableWidget* contractsTable_ = nullptr;
     QTableWidget* installmentsTable_ = nullptr;
     QTableWidget* obligationsTable_ = nullptr;
+    QComboBox* obligationKind_ = nullptr;
     QPushButton* archiveButton_ = nullptr;
     QLabel* dashboardLabel_ = nullptr;
+    QLabel* obligationsSummary_ = nullptr;
 };
 
 } // namespace
