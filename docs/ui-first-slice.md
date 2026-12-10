@@ -17,6 +17,9 @@ The default core-only build remains available for environments without Qt.
 
 - Local SQLite database in the operating system's application-data directory.
 - Arabic RTL main window and create-beneficiary dialog.
+- Audited beneficiary archival with a mandatory reason.
+- Contract creation for the selected active beneficiary, including total price, down payment, monthly installment count, and first due date.
+- Read-only contract list and installment schedule view for the selected beneficiary/contract.
 - Read-only beneficiary table showing number, name, phone, address, and active/archived status.
 - Validation and service errors shown to the operator.
 
