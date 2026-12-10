@@ -1,0 +1,218 @@
+#include "application/payment_service.h"
+
+#include <sqlite3.h>
+#include <stdexcept>
+#include <string>
+
+namespace taqsit {
+namespace {
+
+class Statement {
+public:
+    Statement(sqlite3* db, const char* sql) : db_(db) {
+        if (sqlite3_prepare_v2(db_, sql, -1, &stmt_, nullptr) != SQLITE_OK)
+            fail("prepare");
+    }
+    ~Statement() { if (stmt_) sqlite3_finalize(stmt_); }
+    sqlite3_stmt* get() const { return stmt_; }
+    void bindInt(int index, std::int64_t value) {
+        if (sqlite3_bind_int64(stmt_, index, value) != SQLITE_OK) fail("bind integer");
+    }
+    void bindText(int index, const std::string& value) {
+        if (sqlite3_bind_text(stmt_, index, value.c_str(), -1, SQLITE_TRANSIENT) != SQLITE_OK) fail("bind text");
+    }
+    void bindNull(int index) {
+        if (sqlite3_bind_null(stmt_, index) != SQLITE_OK) fail("bind null");
+    }
+    bool row() {
+        const int rc = sqlite3_step(stmt_);
+        if (rc == SQLITE_ROW) return true;
+        if (rc == SQLITE_DONE) return false;
+        fail("step");
+        return false;
+    }
+    void done() {
+        const int rc = sqlite3_step(stmt_);
+        if (rc != SQLITE_DONE) fail("write");
+    }
+    std::int64_t integer(int column) const { return sqlite3_column_int64(stmt_, column); }
+    std::string string(int column) const {
+        const auto* value = sqlite3_column_text(stmt_, column);
+        return value ? reinterpret_cast<const char*>(value) : "";
+    }
+    bool isNull(int column) const { return sqlite3_column_type(stmt_, column) == SQLITE_NULL; }
+private:
+    [[noreturn]] void fail(const char* action) const {
+        throw std::runtime_error(std::string("Payment database ") + action + " failed: " + sqlite3_errmsg(db_));
+    }
+    sqlite3* db_;
+    sqlite3_stmt* stmt_ = nullptr;
+};
+
+void insertAudit(sqlite3* db, const char* entityType, std::int64_t entityId,
+                 const char* action, const std::string& after, const std::string& reason) {
+    Statement s(db, "INSERT INTO audit_log(entity_type,entity_id,action,after_json,reason) VALUES(?,?,?,?,?)");
+    s.bindText(1, entityType);
+    s.bindInt(2, entityId);
+    s.bindText(3, action);
+    s.bindText(4, after);
+    s.bindText(5, reason);
+    s.done();
+}
+
+} // namespace
+
+InstallmentPaymentResult PaymentService::postInstallmentPayment(const InstallmentPaymentRequest& request) {
+    if (request.installmentId <= 0) throw std::invalid_argument("Installment ID must be positive");
+    if (request.receiptNumber.empty()) throw std::invalid_argument("Receipt number is required");
+    if (request.paidAt.empty()) throw std::invalid_argument("Payment date is required");
+    if (request.amount.dinars() <= 0) throw std::invalid_argument("Payment amount must be positive");
+
+    sqlite3* db = database_.handle();
+    database_.execute("BEGIN IMMEDIATE;");
+    try {
+        Statement installment(db,
+            "SELECT i.contract_id, c.beneficiary_id, i.scheduled_amount_dzd, i.status, "
+            "COALESCE((SELECT SUM(a.amount_dzd) FROM payment_allocations a "
+            "JOIN payments p ON p.id=a.payment_id WHERE a.target_type='installment' "
+            "AND a.target_id=i.id AND p.status='posted'),0), "
+            "COALESCE((SELECT SUM(x.amount_dzd) FROM installment_adjustments x "
+            "WHERE x.installment_id=i.id AND x.status='active'),0) "
+            "FROM installments i JOIN contracts c ON c.id=i.contract_id WHERE i.id=?");
+        installment.bindInt(1, request.installmentId);
+        if (!installment.row()) throw std::invalid_argument("Installment does not exist");
+
+        const auto contractId = installment.integer(0);
+        const auto beneficiaryId = installment.integer(1);
+        const auto scheduled = installment.integer(2);
+        const auto allocated = installment.integer(4);
+        const auto adjustments = installment.integer(5);
+        const auto outstanding = scheduled + adjustments - allocated;
+        if (installment.string(3) == "cancelled") throw std::invalid_argument("Cannot pay a cancelled installment");
+        if (outstanding <= 0) throw std::invalid_argument("Installment has no outstanding balance");
+        if (request.amount.dinars() > outstanding) throw std::invalid_argument("Payment exceeds installment outstanding balance");
+
+        const auto shortfall = outstanding - request.amount.dinars();
+        if (shortfall > 0 && !request.shortfallTreatment)
+            throw std::invalid_argument("A partial payment requires one of the three shortfall treatments");
+        if (shortfall == 0 && (request.shortfallTreatment || request.targetInstallmentId))
+            throw std::invalid_argument("A fully paid installment cannot have a shortfall treatment");
+
+        if (shortfall > 0) {
+            Statement prior(db, "SELECT COUNT(*) FROM shortfall_events WHERE source_installment_id=? AND status='active'");
+            prior.bindInt(1, request.installmentId);
+            if (!prior.row() || prior.integer(0) != 0)
+                throw std::invalid_argument("This installment already has an active shortfall treatment");
+        }
+
+        std::optional<std::int64_t> targetId = request.targetInstallmentId;
+        ShortfallTargetKind targetKind = ShortfallTargetKind::Installment;
+        if (shortfall > 0) {
+            const auto treatment = *request.shortfallTreatment;
+            if (treatment == ShortfallTreatment::TransferToInstallment) {
+                if (!targetId || *targetId == request.installmentId)
+                    throw std::invalid_argument("Choose a different destination installment");
+                Statement target(db, "SELECT contract_id,status FROM installments WHERE id=?");
+                target.bindInt(1, *targetId);
+                if (!target.row() || target.integer(0) != contractId || target.string(1) == "cancelled")
+                    throw std::invalid_argument("Destination installment must belong to the same contract and be active");
+                targetKind = ShortfallTargetKind::Installment;
+            } else {
+                if (targetId) throw std::invalid_argument("Only transfer treatment accepts a destination installment");
+                targetKind = treatment == ShortfallTreatment::DeferAsSeparateDebt
+                    ? ShortfallTargetKind::DeferredDebt : ShortfallTargetKind::Arrears;
+            }
+        }
+
+        Statement payment(db,
+            "INSERT INTO payments(receipt_number,contract_id,paid_at,amount_dzd,payment_method,notes) VALUES(?,?,?,?,?,?)");
+        payment.bindText(1, request.receiptNumber);
+        payment.bindInt(2, contractId);
+        payment.bindText(3, request.paidAt);
+        payment.bindInt(4, request.amount.dinars());
+        payment.bindText(5, request.paymentMethod.empty() ? "cash" : request.paymentMethod);
+        payment.bindText(6, request.notes);
+        payment.done();
+        const auto paymentId = sqlite3_last_insert_rowid(db);
+
+        Statement allocation(db,
+            "INSERT INTO payment_allocations(payment_id,target_type,target_id,amount_dzd) VALUES(?,'installment',?,?)");
+        allocation.bindInt(1, paymentId);
+        allocation.bindInt(2, request.installmentId);
+        allocation.bindInt(3, request.amount.dinars());
+        allocation.done();
+
+        std::optional<std::int64_t> eventId;
+        if (shortfall > 0) {
+            const auto treatment = *request.shortfallTreatment;
+            const char* treatmentName =
+                treatment == ShortfallTreatment::TransferToInstallment ? "transfer_to_installment" :
+                treatment == ShortfallTreatment::DeferAsSeparateDebt ? "defer_as_debt" : "keep_as_arrears";
+
+            Statement event(db,
+                "INSERT INTO shortfall_events(source_installment_id,source_payment_id,shortfall_amount_dzd,treatment,target_installment_id) "
+                "VALUES(?,?,?,?,?)");
+            event.bindInt(1, request.installmentId);
+            event.bindInt(2, paymentId);
+            event.bindInt(3, shortfall);
+            event.bindText(4, treatmentName);
+            if (targetId) event.bindInt(5, *targetId); else event.bindNull(5);
+            event.done();
+            eventId = sqlite3_last_insert_rowid(db);
+
+            Statement sourceAdjustment(db,
+                "INSERT INTO installment_adjustments(installment_id,shortfall_event_id,amount_dzd,kind) VALUES(?,?,?,'shortfall_reclassification')");
+            sourceAdjustment.bindInt(1, request.installmentId);
+            sourceAdjustment.bindInt(2, *eventId);
+            sourceAdjustment.bindInt(3, -shortfall);
+            sourceAdjustment.done();
+
+            if (treatment == ShortfallTreatment::TransferToInstallment) {
+                Statement destinationAdjustment(db,
+                    "INSERT INTO installment_adjustments(installment_id,shortfall_event_id,amount_dzd,kind) VALUES(?,?,?,'shortfall_transfer_in')");
+                destinationAdjustment.bindInt(1, *targetId);
+                destinationAdjustment.bindInt(2, *eventId);
+                destinationAdjustment.bindInt(3, shortfall);
+                destinationAdjustment.done();
+            } else if (treatment == ShortfallTreatment::DeferAsSeparateDebt) {
+                Statement debt(db,
+                    "INSERT INTO deferred_debts(beneficiary_id,contract_id,source_shortfall_event_id,original_amount_dzd) VALUES(?,?,?,?)");
+                debt.bindInt(1, beneficiaryId);
+                debt.bindInt(2, contractId);
+                debt.bindInt(3, *eventId);
+                debt.bindInt(4, shortfall);
+                debt.done();
+            } else {
+                Statement arrears(db,
+                    "INSERT INTO arrears(beneficiary_id,contract_id,source_shortfall_event_id,original_amount_dzd) VALUES(?,?,?,?)");
+                arrears.bindInt(1, beneficiaryId);
+                arrears.bindInt(2, contractId);
+                arrears.bindInt(3, *eventId);
+                arrears.bindInt(4, shortfall);
+                arrears.done();
+            }
+
+            insertAudit(db, "shortfall_event", *eventId, "created",
+                std::string("{\"amount_dzd\":") + std::to_string(shortfall) +
+                ",\"treatment\":\"" + treatmentName + "\"}", "Initial shortfall treatment");
+        }
+
+        Statement updateInstallment(db,
+            "UPDATE installments SET paid_amount_dzd=paid_amount_dzd+?, status='paid' WHERE id=?");
+        updateInstallment.bindInt(1, request.amount.dinars());
+        updateInstallment.bindInt(2, request.installmentId);
+        updateInstallment.done();
+
+        insertAudit(db, "payment", paymentId, "posted",
+            std::string("{\"installment_id\":") + std::to_string(request.installmentId) +
+            ",\"amount_dzd\":" + std::to_string(request.amount.dinars()) + "}", "Payment posted");
+
+        database_.execute("COMMIT;");
+        return InstallmentPaymentResult{paymentId, eventId, Money(shortfall)};
+    } catch (...) {
+        try { database_.execute("ROLLBACK;"); } catch (...) {}
+        throw;
+    }
+}
+
+} // namespace taqsit
