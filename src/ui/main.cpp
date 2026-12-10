@@ -11,6 +11,11 @@
 #include <QRadioButton>
 #include <QGroupBox>
 #include <QDateTime>
+#include <QFileDialog>
+#include <QGridLayout>
+#include <QPrinter>
+#include <QTextDocument>
+#include <QPageSize>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -66,23 +71,33 @@ class MainWindow final : public QWidget {
 public:
     explicit MainWindow(taqsit::Database& database)
         : database_(database), beneficiaries_(database), contracts_(database) {
-        setWindowTitle(QStringLiteral("تقسيط — إدارة المستفيدين والعقود"));
+        setWindowTitle(QStringLiteral("تقسيط — إدارة المبيعات بالتقسيط والتحصيل"));
         resize(1180, 760);
         setLayoutDirection(Qt::RightToLeft);
 
         auto* root = new QVBoxLayout(this);
+        dashboardLabel_ = new QLabel(this);
+        dashboardLabel_->setAlignment(Qt::AlignCenter);
+        dashboardLabel_->setStyleSheet(QStringLiteral("font-size: 15px; font-weight: bold; padding: 10px; background: #eef3f8; border-radius: 6px;"));
+        root->addWidget(dashboardLabel_);
         auto* beneficiaryActions = new QHBoxLayout;
         auto* addBeneficiaryButton = new QPushButton(QStringLiteral("إضافة مستفيد"));
         archiveButton_ = new QPushButton(QStringLiteral("أرشفة المستفيد"));
         auto* addContractButton = new QPushButton(QStringLiteral("إنشاء عقد"));
         auto* postPaymentButton = new QPushButton(QStringLiteral("تسجيل دفعة للقسط المحدد"));
         auto* paymentHistoryButton = new QPushButton(QStringLiteral("سجل الدفعات وتصحيحها"));
+        auto* reportsButton = new QPushButton(QStringLiteral("التقارير والطباعة"));
+        auto* backupButton = new QPushButton(QStringLiteral("نسخ احتياطي / استعادة"));
+        auto* settingsButton = new QPushButton(QStringLiteral("الإعدادات"));
         beneficiaryActions->addWidget(addBeneficiaryButton);
         beneficiaryActions->addWidget(archiveButton_);
         beneficiaryActions->addStretch();
         beneficiaryActions->addWidget(addContractButton);
         beneficiaryActions->addWidget(postPaymentButton);
         beneficiaryActions->addWidget(paymentHistoryButton);
+        beneficiaryActions->addWidget(reportsButton);
+        beneficiaryActions->addWidget(backupButton);
+        beneficiaryActions->addWidget(settingsButton);
         root->addLayout(beneficiaryActions);
 
         auto* beneficiaryTitle = new QLabel(QStringLiteral("المستفيدون"));
@@ -132,10 +147,14 @@ public:
         connect(addContractButton, &QPushButton::clicked, this, [this] { addContract(); });
         connect(postPaymentButton, &QPushButton::clicked, this, [this] { postInstallmentPayment(); });
         connect(paymentHistoryButton, &QPushButton::clicked, this, [this] { openPaymentHistory(); });
+        connect(reportsButton, &QPushButton::clicked, this, [this] { openReports(); });
+        connect(backupButton, &QPushButton::clicked, this, [this] { manageBackup(); });
+        connect(settingsButton, &QPushButton::clicked, this, [this] { openSettings(); });
         connect(beneficiariesTable_, &QTableWidget::itemSelectionChanged, this, [this] { refreshContracts(); });
         connect(contractsTable_, &QTableWidget::itemSelectionChanged, this, [this] { refreshInstallments(); });
         refreshBeneficiaries();
         refreshObligations(taqsit::ObligationKind::DeferredDebt);
+        refreshDashboard();
     }
 
 private:
@@ -223,7 +242,7 @@ private:
                 installmentsTable_->setItem(row, 1, new QTableWidgetItem(QString::fromStdString(item.dueDate)));
                 installmentsTable_->setItem(row, 2, new QTableWidgetItem(moneyText(item.scheduledAmount)));
                 installmentsTable_->setItem(row, 3, new QTableWidgetItem(moneyText(item.paidAmount)));
-                installmentsTable_->setItem(row, 4, new QTableWidgetItem(QString::fromStdString(item.status)));
+                installmentsTable_->setItem(row, 4, new QTableWidgetItem(statusText(item.status)));
             }
             if (!rows.empty()) installmentsTable_->setCurrentCell(0, 0);
         } catch (const std::exception& error) {
@@ -256,6 +275,7 @@ private:
                 phone->text().trimmed().toStdString(), address->text().trimmed().toStdString(),
                 QDate::currentDate().toString(Qt::ISODate).toStdString()});
             refreshBeneficiaries();
+            refreshDashboard();
         } catch (const std::exception& error) { showError(QStringLiteral("تعذر الحفظ"), error); }
     }
 
@@ -318,6 +338,7 @@ private:
                 taqsit::Money(totalAmount), taqsit::Money(downAmount), count->value(),
                 taqsit::Date{date.year(), date.month(), date.day()}});
             refreshContracts();
+            refreshDashboard();
             QMessageBox::information(this, QStringLiteral("تم إنشاء العقد"),
                 QStringLiteral("رقم العقد: ") + QString::fromStdString(record.contractNumber));
         } catch (const std::exception& error) { showError(QStringLiteral("تعذر إنشاء العقد"), error); }
@@ -398,6 +419,7 @@ private:
                 method->currentData().toString().toStdString(), std::string()
             });
             refreshObligations(kind);
+            refreshDashboard();
             QMessageBox::information(this, QStringLiteral("تم التسديد"),
                 QStringLiteral("تم تسجيل التسديد. رقم العملية: %1\\nالرصيد المتبقي: %2")
                     .arg(static_cast<qlonglong>(result.paymentId)).arg(moneyText(result.outstandingAfter)));
@@ -419,9 +441,12 @@ private:
         layout->addWidget(table);
         auto* actions = new QHBoxLayout;
         auto* reverseButton = new QPushButton(QStringLiteral("عكس الدفعة المحددة"));
+        auto* receiptButton = new QPushButton(QStringLiteral("تصدير الوصل PDF"));
         auto* closeButton = new QPushButton(QStringLiteral("إغلاق"));
         reverseButton->setEnabled(false);
+        receiptButton->setEnabled(false);
         actions->addWidget(reverseButton);
+        actions->addWidget(receiptButton);
         actions->addStretch();
         actions->addWidget(closeButton);
         layout->addLayout(actions);
@@ -451,6 +476,7 @@ private:
             const int row = table->currentRow();
             reverseButton->setEnabled(row >= 0 && table->item(row, 6) &&
                 table->item(row, 6)->data(Qt::UserRole).toString() == QStringLiteral("posted"));
+            receiptButton->setEnabled(row >= 0 && table->item(row, 0));
         });
         connect(reverseButton, &QPushButton::clicked, &dialog, [&] {
             const int row = table->currentRow();
@@ -477,10 +503,18 @@ private:
                 QMessageBox::warning(&dialog, QStringLiteral("تعذر عكس الدفعة"), QString::fromUtf8(error.what()));
             }
         });
+        connect(receiptButton, &QPushButton::clicked, &dialog, [&] {
+            const int row = table->currentRow();
+            if (row < 0 || !table->item(row, 0)) return;
+            try { exportReceiptPdf(table->item(row, 0)->data(Qt::UserRole).toLongLong()); }
+            catch (const std::exception& error) { QMessageBox::warning(&dialog, QStringLiteral("تعذر تصدير الوصل"), QString::fromUtf8(error.what())); }
+        });
         connect(closeButton, &QPushButton::clicked, &dialog, &QDialog::accept);
         dialog.exec();
         refreshInstallments();
         refreshObligations(taqsit::ObligationKind::DeferredDebt);
+        refreshObligations(taqsit::ObligationKind::Arrears);
+        refreshDashboard();
     }
 
     void postInstallmentPayment() {
@@ -578,11 +612,230 @@ private:
                 method->currentData().toString().toStdString(), std::string(), treatment, targetId
             });
             refreshInstallments();
+            refreshDashboard();
             QMessageBox::information(this, QStringLiteral("تم التحصيل"),
                 QStringLiteral("تم تسجيل الدفعة. رقم العملية: %1").arg(static_cast<qlonglong>(result.paymentId)));
         } catch (const std::exception& error) {
             showError(QStringLiteral("تعذر تسجيل الدفعة"), error);
         }
+    }
+
+
+    void refreshDashboard() {
+        try {
+            const auto active = database_.scalarInt("SELECT COUNT(*) FROM beneficiaries WHERE status='active';");
+            const auto sales = database_.scalarInt("SELECT COALESCE(SUM(total_price_dzd),0) FROM contracts WHERE status<>'cancelled';");
+            const auto downPayments = database_.scalarInt("SELECT COALESCE(SUM(down_payment_dzd),0) FROM contracts WHERE status<>'cancelled';");
+            const auto collectedPayments = database_.scalarInt("SELECT COALESCE(SUM(amount_dzd),0) FROM payments WHERE status='posted';");
+            const auto collected = downPayments + collectedPayments;
+            const auto outstanding = std::max<std::int64_t>(0, sales - collected);
+            dashboardLabel_->setText(
+                QStringLiteral("المستفيدون النشطون: %1     |     إجمالي المبيعات: %2 دج     |     المحصل: %3 دج     |     المتبقي: %4 دج")
+                    .arg(static_cast<qlonglong>(active))
+                    .arg(static_cast<qlonglong>(sales))
+                    .arg(static_cast<qlonglong>(collected))
+                    .arg(static_cast<qlonglong>(outstanding)));
+        } catch (const std::exception& error) {
+            dashboardLabel_->setText(QStringLiteral("تعذر تحميل ملخص الحسابات: ") + QString::fromUtf8(error.what()));
+        }
+    }
+
+    void savePdf(const QString& title, const QString& html) {
+        const auto path = QFileDialog::getSaveFileName(this, title,
+            QDir::homePath() + QStringLiteral("/taqsit-report.pdf"), QStringLiteral("ملف PDF (*.pdf)"));
+        if (path.isEmpty()) return;
+        auto outputPath = path;
+        if (!outputPath.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) outputPath += QStringLiteral(".pdf");
+        QPrinter printer(QPrinter::HighResolution);
+        printer.setOutputFormat(QPrinter::PdfFormat);
+        printer.setOutputFileName(outputPath);
+        printer.setPageSize(QPageSize(QPageSize::A4));
+        QTextDocument document;
+        document.setHtml(html);
+        document.print(&printer);
+        QMessageBox::information(this, QStringLiteral("تم التصدير"), QStringLiteral("تم حفظ الملف في:\\n") + outputPath);
+    }
+
+    void openReports() {
+        QDialog dialog(this);
+        dialog.setWindowTitle(QStringLiteral("التقارير والتحصيل"));
+        dialog.setLayoutDirection(Qt::RightToLeft);
+        dialog.resize(980, 600);
+        auto* root = new QVBoxLayout(&dialog);
+        auto* filters = new QHBoxLayout;
+        auto* from = new QDateEdit(QDate::currentDate().addYears(-1), &dialog);
+        auto* to = new QDateEdit(QDate::currentDate(), &dialog);
+        from->setCalendarPopup(true); to->setCalendarPopup(true);
+        from->setDisplayFormat(QStringLiteral("yyyy-MM-dd")); to->setDisplayFormat(QStringLiteral("yyyy-MM-dd"));
+        auto* status = new QComboBox(&dialog);
+        status->addItem(QStringLiteral("كل الحركات"), QStringLiteral("all"));
+        status->addItem(QStringLiteral("الدفعات المسجلة فقط"), QStringLiteral("posted"));
+        status->addItem(QStringLiteral("الحركات المعكوسة فقط"), QStringLiteral("reversed"));
+        filters->addWidget(new QLabel(QStringLiteral("من:")));
+        filters->addWidget(from);
+        filters->addWidget(new QLabel(QStringLiteral("إلى:")));
+        filters->addWidget(to);
+        filters->addWidget(status);
+        auto* refresh = new QPushButton(QStringLiteral("عرض التقرير"), &dialog);
+        filters->addWidget(refresh);
+        root->addLayout(filters);
+        auto* summary = new QLabel(&dialog);
+        root->addWidget(summary);
+        auto* table = makeTable({QStringLiteral("رقم الوصل"), QStringLiteral("التاريخ"),
+            QStringLiteral("المستفيد"), QStringLiteral("العقد"), QStringLiteral("المبلغ"), QStringLiteral("الحالة")});
+        root->addWidget(table);
+        auto* actions = new QHBoxLayout;
+        auto* pdf = new QPushButton(QStringLiteral("تصدير التقرير PDF"), &dialog);
+        auto* close = new QPushButton(QStringLiteral("إغلاق"), &dialog);
+        actions->addWidget(pdf); actions->addStretch(); actions->addWidget(close);
+        root->addLayout(actions);
+
+        QString reportHtml;
+        const auto load = [&] {
+            if (from->date() > to->date()) {
+                QMessageBox::warning(&dialog, QStringLiteral("فترة غير صحيحة"), QStringLiteral("تاريخ البداية يجب ألا يتجاوز تاريخ النهاية."));
+                return;
+            }
+            const auto statusValue = status->currentData().toString().toStdString();
+            sqlite3_stmt* query = nullptr;
+            const char* sql =
+                "SELECT p.receipt_number,p.paid_at,b.full_name,c.contract_number,p.amount_dzd,p.status "
+                "FROM payments p JOIN contracts c ON c.id=p.contract_id "
+                "JOIN beneficiaries b ON b.id=c.beneficiary_id "
+                "WHERE date(p.paid_at)>=date(?) AND date(p.paid_at)<=date(?) "
+                "AND (?='all' OR p.status=?) ORDER BY p.paid_at,p.id";
+            if (sqlite3_prepare_v2(database_.handle(), sql, -1, &query, nullptr) != SQLITE_OK)
+                throw std::runtime_error(sqlite3_errmsg(database_.handle()));
+            const auto fromText = from->date().toString(Qt::ISODate).toStdString();
+            const auto toText = to->date().toString(Qt::ISODate).toStdString();
+            sqlite3_bind_text(query, 1, fromText.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(query, 2, toText.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(query, 3, statusValue.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(query, 4, statusValue.c_str(), -1, SQLITE_TRANSIENT);
+            table->setRowCount(0);
+            qint64 postedTotal = 0, reversedTotal = 0;
+            int row = 0;
+            QString html = QStringLiteral("<html><body dir='rtl'><h2>تقرير التحصيل — تقسيط</h2><p>الفترة: %1 إلى %2</p><table border='1' cellspacing='0' cellpadding='5' width='100%'><tr><th>الوصل</th><th>التاريخ</th><th>المستفيد</th><th>العقد</th><th>المبلغ</th><th>الحالة</th></tr>")
+                .arg(from->date().toString(Qt::ISODate), to->date().toString(Qt::ISODate));
+            while (sqlite3_step(query) == SQLITE_ROW) {
+                const auto textAt = [query](int col) {
+                    const auto* value = sqlite3_column_text(query, col);
+                    return QString::fromUtf8(value ? reinterpret_cast<const char*>(value) : "");
+                };
+                const auto amount = sqlite3_column_int64(query, 4);
+                const auto state = textAt(5);
+                if (state == QStringLiteral("posted")) postedTotal += amount; else reversedTotal += amount;
+                const int current = row++;
+                table->insertRow(current);
+                const QStringList cells{textAt(0), textAt(1), textAt(2), textAt(3),
+                    QString::number(static_cast<qlonglong>(amount)) + QStringLiteral(" دج"), statusText(state.toStdString())};
+                for (int col=0; col<cells.size(); ++col) table->setItem(current,col,new QTableWidgetItem(cells[col]));
+                html += QStringLiteral("<tr><td>%1</td><td>%2</td><td>%3</td><td>%4</td><td>%5</td><td>%6</td></tr>")
+                    .arg(cells[0].toHtmlEscaped(),cells[1].toHtmlEscaped(),cells[2].toHtmlEscaped(),
+                         cells[3].toHtmlEscaped(),cells[4].toHtmlEscaped(),cells[5].toHtmlEscaped());
+            }
+            sqlite3_finalize(query);
+            html += QStringLiteral("</table><p>إجمالي الدفعات المسجلة: %1 دج</p><p>إجمالي الحركات المعكوسة: %2 دج</p></body></html>")
+                .arg(static_cast<qlonglong>(postedTotal)).arg(static_cast<qlonglong>(reversedTotal));
+            reportHtml = html;
+            summary->setText(QStringLiteral("عدد الحركات: %1     |     المحصل الفعلي: %2 دج     |     المعكوس: %3 دج")
+                .arg(row).arg(static_cast<qlonglong>(postedTotal)).arg(static_cast<qlonglong>(reversedTotal)));
+        };
+        connect(refresh, &QPushButton::clicked, &dialog, [&] {
+            try { load(); } catch (const std::exception& error) {
+                QMessageBox::critical(&dialog, QStringLiteral("تعذر إنشاء التقرير"), QString::fromUtf8(error.what()));
+            }
+        });
+        connect(pdf, &QPushButton::clicked, &dialog, [&] {
+            if (reportHtml.isEmpty()) load();
+            if (!reportHtml.isEmpty()) savePdf(QStringLiteral("تصدير تقرير التحصيل"), reportHtml);
+        });
+        connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
+        load();
+        dialog.exec();
+    }
+
+    void exportReceiptPdf(std::int64_t paymentId) {
+        taqsit::PaymentService payments(database_);
+        const auto rows = payments.listPayments();
+        const auto found = std::find_if(rows.begin(), rows.end(),
+            [paymentId](const taqsit::PaymentListItem& item) { return item.id == paymentId; });
+        if (found == rows.end()) throw std::runtime_error("Payment record not found");
+        const auto html = QStringLiteral(
+            "<html><body dir='rtl'><h2 align='center'>وصل استلام — تقسيط</h2>"
+            "<p>رقم الوصل: %1</p><p>التاريخ: %2</p><p>المستفيد: %3</p>"
+            "<p>رقم العقد: %4</p><h3>المبلغ المستلم: %5 دج</h3>"
+            "<p>الحالة: %6</p><hr/><p>إمضاء المستلم: __________________</p></body></html>")
+            .arg(QString::fromStdString(found->receiptNumber).toHtmlEscaped(),
+                 QString::fromStdString(found->paidAt).toHtmlEscaped(),
+                 QString::fromStdString(found->beneficiaryName).toHtmlEscaped(),
+                 QString::fromStdString(found->contractNumber).toHtmlEscaped(),
+                 QString::number(static_cast<qlonglong>(found->amount.dinars())),
+                 statusText(found->status).toHtmlEscaped());
+        savePdf(QStringLiteral("تصدير وصل الدفع"), html);
+    }
+
+    void manageBackup() {
+        QDialog dialog(this);
+        dialog.setWindowTitle(QStringLiteral("النسخ الاحتياطي ونقل البيانات"));
+        dialog.setLayoutDirection(Qt::RightToLeft);
+        auto* layout = new QVBoxLayout(&dialog);
+        layout->addWidget(new QLabel(QStringLiteral(
+            "يمكنك حفظ قاعدة البيانات كاملة في ملف .taqsit ونقل الملف يدوياً إلى جهاز آخر. "
+            "الملف يحتوي المستفيدين والعقود والدفعات وسجل التدقيق."), &dialog));
+        auto* backup = new QPushButton(QStringLiteral("إنشاء نسخة احتياطية / تصدير"), &dialog);
+        auto* restore = new QPushButton(QStringLiteral("استعادة / استيراد نسخة"), &dialog);
+        auto* close = new QPushButton(QStringLiteral("إغلاق"), &dialog);
+        layout->addWidget(backup); layout->addWidget(restore); layout->addWidget(close);
+        connect(backup, &QPushButton::clicked, &dialog, [this] {
+            const auto path = QFileDialog::getSaveFileName(this, QStringLiteral("حفظ نسخة تقسيط"),
+                QDir::homePath() + QStringLiteral("/taqsit-backup.taqsit"),
+                QStringLiteral("نسخة تقسيط (*.taqsit);;SQLite (*.sqlite)"));
+            if (path.isEmpty()) return;
+            try {
+                database_.backupTo(path.toStdString());
+                QMessageBox::information(this, QStringLiteral("اكتمل النسخ"), QStringLiteral("تم إنشاء نسخة سليمة قابلة للنقل."));
+            } catch (const std::exception& error) { showError(QStringLiteral("فشل النسخ الاحتياطي"), error); }
+        });
+        connect(restore, &QPushButton::clicked, &dialog, [this] {
+            const auto path = QFileDialog::getOpenFileName(this, QStringLiteral("اختيار نسخة تقسيط"),
+                QDir::homePath(), QStringLiteral("نسخة تقسيط (*.taqsit *.sqlite);;كل الملفات (*)"));
+            if (path.isEmpty()) return;
+            if (QMessageBox::question(this, QStringLiteral("تأكيد الاستعادة"),
+                QStringLiteral("سيتم استبدال البيانات الحالية بمحتوى النسخة المختارة. سيتم الاحتفاظ بنسخة أمان تلقائية أثناء العملية. هل تريد المتابعة؟"),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+            try {
+                database_.restoreFrom(path.toStdString());
+                refreshBeneficiaries();
+                refreshObligations(taqsit::ObligationKind::DeferredDebt);
+                refreshObligations(taqsit::ObligationKind::Arrears);
+                refreshDashboard();
+                QMessageBox::information(this, QStringLiteral("اكتملت الاستعادة"), QStringLiteral("تم التحقق من النسخة واستعادة البيانات."));
+            } catch (const std::exception& error) { showError(QStringLiteral("فشلت الاستعادة"), error); }
+        });
+        connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
+        dialog.exec();
+    }
+
+    void openSettings() {
+        QDialog dialog(this);
+        dialog.setWindowTitle(QStringLiteral("إعدادات التطبيق"));
+        dialog.setLayoutDirection(Qt::RightToLeft);
+        auto* form = new QFormLayout(&dialog);
+        auto* limit = new QSpinBox(&dialog);
+        limit->setRange(1, 1000000);
+        limit->setValue(static_cast<int>(database_.scalarInt(
+            "SELECT CAST(COALESCE((SELECT value FROM settings WHERE key='active_beneficiary_limit'),'1000') AS INTEGER);")));
+        form->addRow(QStringLiteral("الحد الأقصى للمستفيدين النشطين"), limit);
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+        form->addRow(buttons);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        if (dialog.exec() != QDialog::Accepted) return;
+        try {
+            beneficiaries_.setActiveLimit(limit->value());
+            QMessageBox::information(this, QStringLiteral("تم الحفظ"), QStringLiteral("تم تحديث الحد. لن تتأثر السجلات الحالية."));
+        } catch (const std::exception& error) { showError(QStringLiteral("تعذر حفظ الإعدادات"), error); }
     }
 
     void showError(const QString& title, const std::exception& error) {
@@ -597,6 +850,7 @@ private:
     QTableWidget* installmentsTable_ = nullptr;
     QTableWidget* obligationsTable_ = nullptr;
     QPushButton* archiveButton_ = nullptr;
+    QLabel* dashboardLabel_ = nullptr;
 };
 
 } // namespace
