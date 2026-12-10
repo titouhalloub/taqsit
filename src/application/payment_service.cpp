@@ -61,6 +61,22 @@ void insertAudit(sqlite3* db, const char* entityType, std::int64_t entityId,
     s.done();
 }
 
+
+void refreshContractStatus(sqlite3* db, std::int64_t contractId) {
+    Statement update(db,
+        "UPDATE contracts SET status=CASE WHEN "
+        "NOT EXISTS(SELECT 1 FROM installments WHERE contract_id=? AND status NOT IN ('paid','cancelled')) "
+        "AND NOT EXISTS(SELECT 1 FROM deferred_debts WHERE contract_id=? AND status='open') "
+        "AND NOT EXISTS(SELECT 1 FROM arrears WHERE contract_id=? AND status='open') "
+        "THEN 'completed' ELSE 'active' END "
+        "WHERE id=? AND status<>'cancelled'");
+    update.bindInt(1, contractId);
+    update.bindInt(2, contractId);
+    update.bindInt(3, contractId);
+    update.bindInt(4, contractId);
+    update.done();
+}
+
 } // namespace
 
 InstallmentPaymentResult PaymentService::postInstallmentPayment(const InstallmentPaymentRequest& request) {
@@ -206,6 +222,7 @@ InstallmentPaymentResult PaymentService::postInstallmentPayment(const Installmen
         updateInstallment.bindInt(1, request.amount.dinars());
         updateInstallment.bindInt(2, request.installmentId);
         updateInstallment.done();
+        refreshContractStatus(db, contractId);
 
         insertAudit(db, "payment", paymentId, "posted",
             std::string("{\"installment_id\":") + std::to_string(request.installmentId) +
@@ -309,6 +326,7 @@ ObligationSettlementResult PaymentService::postObligationSettlement(
         statusUpdate.bindText(1, remaining == 0 ? "settled" : "open");
         statusUpdate.bindInt(2, request.targetId);
         statusUpdate.done();
+        refreshContractStatus(db, contractId);
 
         insertAudit(db, targetType, request.targetId, "settlement_posted",
             std::string(R"({"payment_id":)") + std::to_string(paymentId) +
@@ -336,11 +354,12 @@ void PaymentService::reversePayment(std::int64_t paymentId, const std::string& r
     sqlite3* db = database_.handle();
     database_.execute("BEGIN IMMEDIATE;");
     try {
-        Statement payment(db, "SELECT amount_dzd,status FROM payments WHERE id=?");
+        Statement payment(db, "SELECT amount_dzd,status,contract_id FROM payments WHERE id=?");
         payment.bindInt(1, paymentId);
         if (!payment.row()) throw std::invalid_argument("Payment does not exist");
         const auto amount = payment.integer(0);
         const auto status = payment.string(1);
+        const auto contractId = payment.integer(2);
         payment.close();
         if (status != "posted") throw std::invalid_argument("Payment is already reversed or is not posted");
 
@@ -461,6 +480,7 @@ void PaymentService::reversePayment(std::int64_t paymentId, const std::string& r
             update.done();
         }
 
+        refreshContractStatus(db, contractId);
         insertAudit(db, "payment", paymentId, "reversed",
             std::string(R"({"amount_dzd":)") + std::to_string(amount) +
             R"(,"reversal_id":)" + std::to_string(reversalId) + "}", reason);
