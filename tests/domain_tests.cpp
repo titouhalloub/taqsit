@@ -6,7 +6,8 @@
 #include "application/master_data_service.h"
 #include "storage/database.h"
 
-#include <cassert>\n#include <cstdio>
+#include <cassert>
+#include <cstdio>
 #include <cstdint>
 #include <iostream>
 #include <stdexcept>
@@ -265,6 +266,22 @@ int main() {
     try { (void)contracts.create(NewContract{secondBeneficiary.id,"Invalid",Money(100),Money(101),2,Date{2027,1,1}}); }
     catch (const std::invalid_argument&) { rejected = true; }
     assert(rejected);
+
+
+    // Portable SQLite backup, validation, and restore preserve the full database.
+    const std::string backupPath = "taqsit_portable_test_backup.sqlite";
+    std::remove(backupPath.c_str());
+    masterDb.backupTo(backupPath);
+    {
+        Database backupCheck(backupPath);
+        backupCheck.migrate();
+        assert(backupCheck.scalarInt("SELECT COUNT(*) FROM beneficiaries;") == 2);
+        backupCheck.execute("INSERT INTO beneficiaries(id,beneficiary_number,full_name,registered_at) VALUES(3,'B-000003','Backup-only','2027-01-03');");
+    }
+    masterDb.restoreFrom(backupPath);
+    assert(masterDb.scalarInt("SELECT COUNT(*) FROM beneficiaries;") == 3);
+    Database::validateBackup(backupPath);
+    std::remove(backupPath.c_str());
 
     std::cout << "All Taqsit domain tests passed.\n";
     return 0;
