@@ -39,9 +39,37 @@ jobs:
           arch: ${{ matrix.arch }}
           tools: "tools_mingw,${{ matrix.mingw_tool }}"
 
+      - name: Build SQLite3 for the selected MinGW architecture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $archive = Join-Path $env:RUNNER_TEMP "sqlite-amalgamation.zip"
+          $extract = Join-Path $env:RUNNER_TEMP "sqlite-amalgamation"
+          $native = Join-Path $env:GITHUB_WORKSPACE "sqlite-native"
+
+          Invoke-WebRequest -Uri "https://www.sqlite.org/2025/sqlite-amalgamation-3500400.zip" -OutFile $archive
+          Expand-Archive -Path $archive -DestinationPath $extract -Force
+          $sourceDir = Get-ChildItem -Path $extract -Directory | Select-Object -First 1
+          if (-not $sourceDir) { throw "SQLite amalgamation archive did not contain a source directory." }
+
+          New-Item -ItemType Directory -Force -Path $native | Out-Null
+          Copy-Item (Join-Path $sourceDir.FullName "sqlite3.h") $native
+          $object = Join-Path $native "sqlite3.o"
+          $library = Join-Path $native "libsqlite3.a"
+
+          gcc -O2 -DSQLITE_THREADSAFE=1 -c (Join-Path $sourceDir.FullName "sqlite3.c") -o $object
+          if ($LASTEXITCODE -ne 0) { throw "Compiling SQLite3 failed with exit code $LASTEXITCODE." }
+          ar rcs $library $object
+          if ($LASTEXITCODE -ne 0) { throw "Creating the SQLite3 static library failed with exit code $LASTEXITCODE." }
+
+          if (-not (Test-Path (Join-Path $native "sqlite3.h")) -or -not (Test-Path $library)) {
+            throw "SQLite3 headers or MinGW library were not created."
+          }
+
       - name: Configure
         shell: pwsh
-        run: cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release -DTAQSIT_BUILD_TESTS=ON -DTAQSIT_BUILD_DESKTOP_UI=ON
+        run: |
+          cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release -DTAQSIT_BUILD_TESTS=ON -DTAQSIT_BUILD_DESKTOP_UI=ON "-DSQLite3_INCLUDE_DIR=$env:GITHUB_WORKSPACE/sqlite-native" "-DSQLite3_LIBRARY=$env:GITHUB_WORKSPACE/sqlite-native/libsqlite3.a"
 
       - name: Build
         run: cmake --build build --parallel 2
