@@ -149,7 +149,7 @@ InstallmentPaymentResult PaymentService::postInstallmentPayment(const Installmen
                 treatment == ShortfallTreatment::DeferAsSeparateDebt ? "defer_as_debt" : "keep_as_arrears";
 
             Statement event(db,
-                R"(,"shortfall_amount_dzd":)" + std::to_string(shortfall) + "}", reason);
+                "INSERT INTO shortfall_events(source_installment_id,source_payment_id,shortfall_amount_dzd,treatment,target_installment_id) "
                 "VALUES(?,?,?,?,?)");
             event.bindInt(1, request.installmentId);
             event.bindInt(2, paymentId);
