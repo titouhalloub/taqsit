@@ -427,7 +427,7 @@ void PaymentService::reversePayment(std::int64_t paymentId, const std::string& r
                 ",\\"shortfall_amount_dzd\\":" + std::to_string(shortfall) + "}", reason);
         }
 
-        if (targetType == "installment") {
+        if (std::string(targetType) == "installment") {
             Statement recalc(db,
                 "UPDATE installments SET "
                 "paid_amount_dzd=COALESCE((SELECT SUM(a.amount_dzd) FROM payment_allocations a "
