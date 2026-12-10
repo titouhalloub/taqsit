@@ -391,6 +391,7 @@ void PaymentService::reversePayment(std::int64_t paymentId, const std::string& r
         insertReversal.bindInt(1, paymentId);
         insertReversal.bindText(2, reason);
         insertReversal.done();
+        const auto reversalId = sqlite3_last_insert_rowid(db);
 
         Statement markPayment(db, "UPDATE payments SET status='reversed' WHERE id=? AND status='posted'");
         markPayment.bindInt(1, paymentId);
@@ -462,7 +463,7 @@ void PaymentService::reversePayment(std::int64_t paymentId, const std::string& r
                 recalcDestination.done();
             }
         } else {
-            const char* table = targetType == "deferred_debt" ? "deferred_debts" : "arrears";
+            const char* table = std::string(targetType) == "deferred_debt" ? "deferred_debts" : "arrears";
             const std::string statusSql = std::string("UPDATE ") + table +
                 " SET status=CASE WHEN status='cancelled' THEN status WHEN "
                 "COALESCE((SELECT SUM(a.amount_dzd) FROM payment_allocations a JOIN payments p ON p.id=a.payment_id "
@@ -477,7 +478,7 @@ void PaymentService::reversePayment(std::int64_t paymentId, const std::string& r
 
         insertAudit(db, "payment", paymentId, "reversed",
             std::string("{\\"amount_dzd\\":") + std::to_string(amount) +
-            ",\\"reversal_id\\":" + std::to_string(sqlite3_last_insert_rowid(db)) + "}", reason);
+            ",\\"reversal_id\\":" + std::to_string(reversalId) + "}", reason);
         database_.execute("COMMIT;");
     } catch (...) {
         try { database_.execute("ROLLBACK;"); } catch (...) {}
