@@ -14,6 +14,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Check whitespace errors
+        run: git diff --check HEAD^ HEAD
+
       - name: Install build dependencies
         run: |
           sudo apt-get update
