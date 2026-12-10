@@ -80,8 +80,24 @@ jobs:
       - name: Collect Qt runtime
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          windeployqt --release --no-translations --compiler-runtime --dir dist build/taqsit_desktop.exe
+
+          # Qt 5.15's MinGW windeployqt can fail to discover the Windows
+          # platform plugin even when the plugin is present. Deploy the Qt
+          # libraries/runtime without plugin auto-discovery, then copy the
+          # exact platform plugin for this Qt architecture explicitly.
+          windeployqt --release --no-translations --compiler-runtime --no-plugins --dir dist build/taqsit_desktop.exe
+          if ($LASTEXITCODE -ne 0) { throw "windeployqt failed with exit code $LASTEXITCODE." }
+
+          $platformSource = Join-Path $env:QT_ROOT_DIR "plugins/platforms/qwindows.dll"
+          if (-not (Test-Path $platformSource)) {
+            throw "Qt Windows platform plugin was not found: $platformSource"
+          }
+          $platformDir = Join-Path $env:GITHUB_WORKSPACE "dist/platforms"
+          New-Item -ItemType Directory -Force -Path $platformDir | Out-Null
+          Copy-Item $platformSource (Join-Path $platformDir "qwindows.dll") -Force
+
           Copy-Item README.md dist/README.md
           Copy-Item docs/accounting-rules.md dist/accounting-rules.md
 
