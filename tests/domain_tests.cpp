@@ -169,6 +169,15 @@ int main() {
     auto postedArrears = paymentService.postInstallmentPayment(arrearsRequest);
     assert(postedArrears.shortfall == Money(3000));
     assert(paymentDb.scalarInt("SELECT COUNT(*) FROM arrears WHERE source_shortfall_event_id=(SELECT id FROM shortfall_events WHERE source_payment_id=(SELECT id FROM payments WHERE receipt_number='R-103'));") == 1);
+    const auto arrearsId = paymentDb.scalarInt("SELECT id FROM arrears LIMIT 1;");
+    auto partialArrearsSettlement = paymentService.postObligationSettlement(ObligationKind::Arrears,
+        ObligationSettlementRequest{arrearsId,"R-107","2027-05-03",Money(1000),"cash","partial arrears settlement"});
+    assert(partialArrearsSettlement.outstandingAfter == Money(2000));
+    auto finalArrearsSettlement = paymentService.postObligationSettlement(ObligationKind::Arrears,
+        ObligationSettlementRequest{arrearsId,"R-108","2027-05-04",Money(2000),"cash","final arrears settlement"});
+    assert(finalArrearsSettlement.outstandingAfter == Money(0));
+    assert(paymentDb.scalarInt("SELECT COUNT(*) FROM arrears WHERE id=" + std::to_string(arrearsId) + " AND status='settled';") == 1);
+
     rejected = false;
     try {
         InstallmentPaymentRequest missingChoice{5,"R-104","2027-05-02",Money(1000),"cash","",std::nullopt,std::nullopt};
