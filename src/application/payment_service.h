@@ -69,6 +69,10 @@ public:
     ObligationSettlementResult postObligationSettlement(
         ObligationKind kind, const ObligationSettlementRequest& request);
 
+    // Reverses a posted payment without deleting its original financial record.
+    // A non-empty reason is mandatory; dependent settlements must be reversed first.
+    void reversePayment(std::int64_t paymentId, const std::string& reason);
+
 private:
     Database& database_;
 };
