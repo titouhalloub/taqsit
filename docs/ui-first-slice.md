@@ -36,3 +36,12 @@ Finding Qt 5.15 is not proof of Windows 7 or Android compatibility. This target 
 2. Contract creation and installment schedule view.
 3. Separate debt and arrears settlement screens, including partial settlement history.
 4. Payment reversal/correction workflows with mandatory reasons and audit history.
+
+
+## Obligation settlement UI
+
+- A dedicated table switches between deferred debts and arrears.
+- Each row shows beneficiary, contract, original amount, posted settlements, outstanding balance, and status.
+- The operator can post a full or partial settlement with receipt number, date, and payment method.
+- The application service validates the outstanding balance and records the payment allocation and audit events atomically.
+- The remaining balance is refreshed after posting; settled obligations remain visible in the list with a localized settled status.
