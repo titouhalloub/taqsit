@@ -12,6 +12,8 @@
 #include <QHeaderView>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QInputDialog>
+#include <QStringList>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
@@ -170,11 +172,12 @@ private:
                 auto* sequence = new QTableWidgetItem(QString::number(item.sequenceNumber));
                 sequence->setData(Qt::UserRole, static_cast<qlonglong>(item.id));
                 installmentsTable_->setItem(row, 0, sequence);
-                installmentsTable_->setItem(row, 1, QString::fromStdString(item.dueDate));
-                installmentsTable_->setItem(row, 2, moneyText(item.scheduledAmount));
-                installmentsTable_->setItem(row, 3, moneyText(item.paidAmount));
-                installmentsTable_->setItem(row, 4, QString::fromStdString(item.status));
+                installmentsTable_->setItem(row, 1, new QTableWidgetItem(QString::fromStdString(item.dueDate)));
+                installmentsTable_->setItem(row, 2, new QTableWidgetItem(moneyText(item.scheduledAmount)));
+                installmentsTable_->setItem(row, 3, new QTableWidgetItem(moneyText(item.paidAmount)));
+                installmentsTable_->setItem(row, 4, new QTableWidgetItem(QString::fromStdString(item.status)));
             }
+            if (!rows.empty()) installmentsTable_->setCurrentCell(0, 0);
         } catch (const std::exception& error) {
             showError(QStringLiteral("تعذر تحميل الأقساط"), error);
         }
