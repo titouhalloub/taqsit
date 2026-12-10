@@ -77,7 +77,7 @@ InstallmentPaymentResult PaymentService::postInstallmentPayment(const Installmen
             "JOIN payments p ON p.id=a.payment_id WHERE a.target_type='installment' "
             "AND a.target_id=i.id AND p.status='posted'),0), "
             "COALESCE((SELECT SUM(x.amount_dzd) FROM installment_adjustments x "
-            "WHERE x.installment_id=i.id AND x.status='active'),0) "
+            "WHERE x.installment_id=i.id AND x.status='active' AND x.amount_dzd<0),0) "
             "FROM installments i JOIN contracts c ON c.id=i.contract_id WHERE i.id=?");
         installment.bindInt(1, request.installmentId);
         if (!installment.row()) throw std::invalid_argument("Installment does not exist");
@@ -168,6 +168,11 @@ InstallmentPaymentResult PaymentService::postInstallmentPayment(const Installmen
             sourceAdjustment.done();
 
             if (treatment == ShortfallTreatment::TransferToInstallment) {
+                Statement increaseTarget(db, "UPDATE installments SET scheduled_amount_dzd=scheduled_amount_dzd+? WHERE id=?");
+                increaseTarget.bindInt(1, shortfall);
+                increaseTarget.bindInt(2, *targetId);
+                increaseTarget.done();
+
                 Statement destinationAdjustment(db,
                     "INSERT INTO installment_adjustments(installment_id,shortfall_event_id,amount_dzd,kind) VALUES(?,?,?,'shortfall_transfer_in')");
                 destinationAdjustment.bindInt(1, *targetId);
