@@ -1,0 +1,58 @@
+#pragma once
+
+#include "domain/date.h"
+#include "domain/money.h"
+#include "storage/database.h"
+
+#include <cstdint>
+#include <string>
+
+namespace taqsit {
+
+struct NewBeneficiary {
+    std::string fullName;
+    std::string phone;
+    std::string address;
+    std::string registeredAt;
+};
+
+struct BeneficiaryRecord {
+    std::int64_t id;
+    std::string beneficiaryNumber;
+};
+
+struct NewContract {
+    std::int64_t beneficiaryId;
+    std::string itemDescription;
+    Money totalPrice;
+    Money downPayment;
+    int installmentCount;
+    Date firstDueDate;
+};
+
+struct ContractRecord {
+    std::int64_t id;
+    std::string contractNumber;
+    Money financedBalance;
+    int installmentCount;
+};
+
+class BeneficiaryService {
+public:
+    explicit BeneficiaryService(Database& database) : database_(database) {}
+    BeneficiaryRecord create(const NewBeneficiary& request);
+    void close(std::int64_t beneficiaryId, const std::string& reason);
+    void setActiveLimit(std::int64_t limit);
+private:
+    Database& database_;
+};
+
+class ContractService {
+public:
+    explicit ContractService(Database& database) : database_(database) {}
+    ContractRecord create(const NewContract& request);
+private:
+    Database& database_;
+};
+
+} // namespace taqsit
