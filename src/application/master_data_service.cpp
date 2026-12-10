@@ -91,7 +91,7 @@ BeneficiaryRecord BeneficiaryService::create(const NewBeneficiary& request) {
         insert.text(4,request.phone); insert.text(5,request.address); insert.text(6,request.registeredAt);
         insert.done();
         audit(db,"beneficiary",id,"created",
-            std::string("{\"beneficiary_number\":\"")+number+"\",\"full_name\":\""+request.fullName+"\"}","Beneficiary created");
+            std::string("{\"beneficiary_number\":\"")+number+"\"}","Beneficiary created");
         database_.execute("COMMIT;");
         return BeneficiaryRecord{id,number};
     } catch (...) {
