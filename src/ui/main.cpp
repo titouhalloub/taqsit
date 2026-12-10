@@ -741,7 +741,7 @@ private:
         printer.setPageMargins(QMarginsF(15, 16, 15, 16), QPageLayout::Millimeter);
         QTextDocument document;
         document.setDefaultFont(QFont(QStringLiteral("Arial"), 10));
-        document.setPageSize(QPageSize(QPageSize::A4));
+        document.setPageSize(QPageSize(QPageSize::A4).size(QPageSize::Point));
         document.setDocumentMargin(12);
         document.setHtml(html);
         document.print(&printer);
