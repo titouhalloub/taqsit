@@ -104,6 +104,25 @@ public:
              QStringLiteral("المبلغ"), QStringLiteral("المدفوع"), QStringLiteral("الحالة")});
         root->addWidget(installmentsTable_);
 
+        auto* obligationActions = new QHBoxLayout;
+        auto* obligationKind = new QComboBox(this);
+        obligationKind->addItem(QStringLiteral("الديون المستقلة"), static_cast<int>(taqsit::ObligationKind::DeferredDebt));
+        obligationKind->addItem(QStringLiteral("المتأخرات"), static_cast<int>(taqsit::ObligationKind::Arrears));
+        auto* settleButton = new QPushButton(QStringLiteral("تسديد الالتزام المحدد"));
+        obligationActions->addWidget(new QLabel(QStringLiteral("عرض الالتزامات:")));
+        obligationActions->addWidget(obligationKind);
+        obligationActions->addWidget(settleButton);
+        obligationActions->addStretch();
+        root->addLayout(obligationActions);
+        obligationsTable_ = makeTable({QStringLiteral("المستفيد"), QStringLiteral("رقم العقد"),
+            QStringLiteral("الأصل"), QStringLiteral("المسدد"), QStringLiteral("المتبقي"), QStringLiteral("الحالة")});
+        root->addWidget(obligationsTable_);
+
+        connect(obligationKind, qOverload<int>(&QComboBox::currentIndexChanged), this,
+            [this, obligationKind] { refreshObligations(static_cast<taqsit::ObligationKind>(obligationKind->currentData().toInt())); });
+        connect(settleButton, &QPushButton::clicked, this,
+            [this, obligationKind] { settleObligation(static_cast<taqsit::ObligationKind>(obligationKind->currentData().toInt())); });
+
         connect(addBeneficiaryButton, &QPushButton::clicked, this, [this] { addBeneficiary(); });
         connect(archiveButton_, &QPushButton::clicked, this, [this] { archiveBeneficiary(); });
         connect(addContractButton, &QPushButton::clicked, this, [this] { addContract(); });
@@ -111,6 +130,7 @@ public:
         connect(beneficiariesTable_, &QTableWidget::itemSelectionChanged, this, [this] { refreshContracts(); });
         connect(contractsTable_, &QTableWidget::itemSelectionChanged, this, [this] { refreshInstallments(); });
         refreshBeneficiaries();
+        refreshObligations(taqsit::ObligationKind::DeferredDebt);
     }
 
 private:
@@ -298,6 +318,88 @@ private:
         } catch (const std::exception& error) { showError(QStringLiteral("تعذر إنشاء العقد"), error); }
     }
 
+
+    void refreshObligations(taqsit::ObligationKind kind) {
+        try {
+            taqsit::PaymentService payments(database_);
+            const auto rows = payments.listObligations(kind);
+            obligationsTable_->setRowCount(static_cast<int>(rows.size()));
+            for (int row = 0; row < static_cast<int>(rows.size()); ++row) {
+                const auto& item = rows[static_cast<std::size_t>(row)];
+                auto* identity = new QTableWidgetItem(QString::fromStdString(item.beneficiaryName));
+                identity->setData(Qt::UserRole, static_cast<qlonglong>(item.id));
+                identity->setData(Qt::UserRole + 1, static_cast<int>(kind));
+                obligationsTable_->setItem(row, 0, identity);
+                obligationsTable_->setItem(row, 1, new QTableWidgetItem(QString::fromStdString(item.contractNumber)));
+                obligationsTable_->setItem(row, 2, new QTableWidgetItem(moneyText(item.originalAmount)));
+                obligationsTable_->setItem(row, 3, new QTableWidgetItem(moneyText(item.settledAmount)));
+                obligationsTable_->setItem(row, 4, new QTableWidgetItem(moneyText(item.outstandingAmount)));
+                obligationsTable_->setItem(row, 5, new QTableWidgetItem(statusText(item.status)));
+            }
+        } catch (const std::exception& error) {
+            showError(QStringLiteral("تعذر تحميل الالتزامات"), error);
+        }
+    }
+
+    void settleObligation(taqsit::ObligationKind kind) {
+        const int row = obligationsTable_->currentRow();
+        if (row < 0 || !obligationsTable_->item(row, 0)) {
+            QMessageBox::information(this, QStringLiteral("اختر التزاماً"), QStringLiteral("حدد ديناً أو متأخرات أولاً."));
+            return;
+        }
+        const auto* identity = obligationsTable_->item(row, 0);
+        if (identity->data(Qt::UserRole + 1).toInt() != static_cast<int>(kind)) {
+            QMessageBox::warning(this, QStringLiteral("تغير نوع القائمة"), QStringLiteral("أعد تحديد الالتزام من القائمة الحالية."));
+            return;
+        }
+        const auto id = identity->data(Qt::UserRole).toLongLong();
+        bool ok = false;
+        const auto maxOutstanding = obligationsTable_->item(row, 4)->text().section(' ', 0, 0).toLongLong(&ok);
+        if (!ok || maxOutstanding <= 0) {
+            QMessageBox::information(this, QStringLiteral("لا يوجد رصيد"), QStringLiteral("هذا الالتزام مسدد بالكامل."));
+            return;
+        }
+        QDialog dialog(this);
+        dialog.setWindowTitle(QStringLiteral("تسديد التزام"));
+        dialog.setLayoutDirection(Qt::RightToLeft);
+        auto* form = new QFormLayout(&dialog);
+        auto* amount = new QLineEdit(QString::number(maxOutstanding), &dialog);
+        auto* receipt = new QLineEdit(QStringLiteral("RC-%1").arg(QDateTime::currentDateTime().toString("yyyyMMddHHmmss")), &dialog);
+        auto* paidAt = new QDateEdit(QDate::currentDate(), &dialog);
+        paidAt->setCalendarPopup(true);
+        paidAt->setDisplayFormat(QStringLiteral("yyyy-MM-dd"));
+        auto* method = new QComboBox(&dialog);
+        method->addItem(QStringLiteral("نقداً"), QStringLiteral("cash"));
+        method->addItem(QStringLiteral("تحويل"), QStringLiteral("transfer"));
+        method->addItem(QStringLiteral("شيك"), QStringLiteral("cheque"));
+        form->addRow(QStringLiteral("المبلغ (دج)"), amount);
+        form->addRow(QStringLiteral("رقم الوصل"), receipt);
+        form->addRow(QStringLiteral("تاريخ الدفع"), paidAt);
+        form->addRow(QStringLiteral("طريقة الدفع"), method);
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+        form->addRow(buttons);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        if (dialog.exec() != QDialog::Accepted) return;
+        try {
+            const auto paid = readAmount(amount, QStringLiteral("المبلغ"));
+            if (paid <= 0 || paid > maxOutstanding) throw std::invalid_argument("المبلغ يجب أن يكون أكبر من صفر ولا يتجاوز الرصيد المتبقي.");
+            if (receipt->text().trimmed().isEmpty()) throw std::invalid_argument("رقم الوصل مطلوب.");
+            taqsit::PaymentService payments(database_);
+            const auto result = payments.postObligationSettlement(kind, {
+                id, receipt->text().trimmed().toStdString(),
+                paidAt->date().toString(Qt::ISODate).toStdString(), taqsit::Money(paid),
+                method->currentData().toString().toStdString(), std::string()
+            });
+            refreshObligations(kind);
+            QMessageBox::information(this, QStringLiteral("تم التسديد"),
+                QStringLiteral("تم تسجيل التسديد. رقم العملية: %1\\nالرصيد المتبقي: %2")
+                    .arg(static_cast<qlonglong>(result.paymentId)).arg(moneyText(result.outstandingAfter)));
+        } catch (const std::exception& error) {
+            showError(QStringLiteral("تعذر تسجيل التسديد"), error);
+        }
+    }
+
     void postInstallmentPayment() {
         const auto installmentId = selectedId(installmentsTable_);
         const auto contractId = selectedId(contractsTable_);
@@ -410,6 +512,7 @@ private:
     QTableWidget* beneficiariesTable_ = nullptr;
     QTableWidget* contractsTable_ = nullptr;
     QTableWidget* installmentsTable_ = nullptr;
+    QTableWidget* obligationsTable_ = nullptr;
     QPushButton* archiveButton_ = nullptr;
 };
 
