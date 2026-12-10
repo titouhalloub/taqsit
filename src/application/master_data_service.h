@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace taqsit {
 
@@ -19,6 +20,15 @@ struct NewBeneficiary {
 struct BeneficiaryRecord {
     std::int64_t id;
     std::string beneficiaryNumber;
+};
+
+struct BeneficiaryListItem {
+    std::int64_t id;
+    std::string beneficiaryNumber;
+    std::string fullName;
+    std::string phone;
+    std::string address;
+    std::string status;
 };
 
 struct NewContract {
@@ -41,6 +51,7 @@ class BeneficiaryService {
 public:
     explicit BeneficiaryService(Database& database) : database_(database) {}
     BeneficiaryRecord create(const NewBeneficiary& request);
+    std::vector<BeneficiaryListItem> list() const;
     void close(std::int64_t beneficiaryId, const std::string& reason);
     void setActiveLimit(std::int64_t limit);
 private:
