@@ -221,6 +221,23 @@ InstallmentPaymentResult PaymentService::postInstallmentPayment(const Installmen
 
 
 
+
+std::vector<PaymentListItem> PaymentService::listPayments() const {
+    Statement query(database_.handle(),
+        "SELECT p.id,p.receipt_number,p.paid_at,b.full_name,c.contract_number,p.amount_dzd,p.status "
+        "FROM payments p JOIN contracts c ON c.id=p.contract_id "
+        "JOIN beneficiaries b ON b.id=c.beneficiary_id "
+        "ORDER BY p.paid_at DESC,p.id DESC");
+    std::vector<PaymentListItem> result;
+    while (query.row()) {
+        result.push_back(PaymentListItem{
+            query.integer(0), query.string(1), query.string(2), query.string(3),
+            query.string(4), Money(query.integer(5)), query.string(6)
+        });
+    }
+    return result;
+}
+
 std::vector<ObligationListItem> PaymentService::listObligations(ObligationKind kind) const {
     const char* table = kind == ObligationKind::DeferredDebt ? "deferred_debts" : "arrears";
     const char* targetType = kind == ObligationKind::DeferredDebt ? "deferred_debt" : "arrears";
