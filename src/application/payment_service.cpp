@@ -311,13 +311,13 @@ ObligationSettlementResult PaymentService::postObligationSettlement(
         statusUpdate.done();
 
         insertAudit(db, targetType, request.targetId, "settlement_posted",
-            std::string("{\\"payment_id\\":") + std::to_string(paymentId) +
-            ",\\"amount_dzd\\":" + std::to_string(request.amount.dinars()) +
-            ",\\"outstanding_after_dzd\\":" + std::to_string(remaining) + "}", "Obligation settlement");
+            std::string(R"({"payment_id":)") + std::to_string(paymentId) +
+            R"(,"amount_dzd":)" + std::to_string(request.amount.dinars()) +
+            R"(,"outstanding_after_dzd":)" + std::to_string(remaining) + "}", "Obligation settlement");
         insertAudit(db, "payment", paymentId, "posted",
-            std::string("{\\"target_type\\":\\"") + targetType +
-            "\\",\\"target_id\\":" + std::to_string(request.targetId) +
-            ",\\"amount_dzd\\":" + std::to_string(request.amount.dinars()) + "}", "Obligation settlement");
+            std::string(R"({"target_type":")") + targetType +
+            R"(","target_id":)" + std::to_string(request.targetId) +
+            R"(,"amount_dzd":)" + std::to_string(request.amount.dinars()) + "}", "Obligation settlement");
 
         database_.execute("COMMIT;");
         return ObligationSettlementResult{paymentId, Money(remaining)};
