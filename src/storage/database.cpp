@@ -352,6 +352,13 @@ void validateOpenDatabase(sqlite3* db) {
     sqlite3_finalize(check);
     if (!valid) throw std::runtime_error("Backup failed SQLite integrity_check");
 
+    if (sqlite3_prepare_v2(db, "PRAGMA foreign_key_check;", -1, &check, nullptr) != SQLITE_OK)
+        throw std::runtime_error("Backup foreign-key check could not be prepared");
+    const int foreignKeyStep = sqlite3_step(check);
+    sqlite3_finalize(check);
+    if (foreignKeyStep != SQLITE_DONE)
+        throw std::runtime_error("Backup contains broken foreign-key references");
+
     if (sqlite3_prepare_v2(db, "PRAGMA user_version;", -1, &check, nullptr) != SQLITE_OK)
         throw std::runtime_error("Backup schema version could not be read");
     const int versionStep = sqlite3_step(check);
