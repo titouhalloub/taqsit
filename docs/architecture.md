@@ -16,9 +16,9 @@ Domain calculations must be deterministic and independently unit-testable. UI co
 
 ## Persistence
 - SQLite database stored in the application's writable data directory.
-- Enable foreign keys on every connection.
-- Use transactions for posting a payment and its allocations/shortfall treatment.
-- Use schema migrations with a recorded schema version.
+- `Database` opens SQLite in full-mutex mode, enables foreign keys on every connection, and applies the initial schema in a transaction.
+- `PRAGMA user_version` is the migration version; version 1 creates the core tables, indexes, and allocation/source validation triggers.
+- Use transactions for posting a payment and its allocations/shortfall treatment; the payment-posting application service is the next persistence milestone.
 - Store timestamps in a documented canonical representation; display localized dates separately.
 - Store all monetary amounts as signed 64-bit integer DZD (with domain validation preventing invalid negative amounts where inappropriate).
 
