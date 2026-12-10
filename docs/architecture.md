@@ -18,7 +18,7 @@ Domain calculations must be deterministic and independently unit-testable. UI co
 - SQLite database stored in the application's writable data directory.
 - `Database` opens SQLite in full-mutex mode, enables foreign keys on every connection, and applies the initial schema in a transaction.
 - `PRAGMA user_version` is the migration version; version 1 creates the core tables, indexes, and allocation/source validation triggers.
-- Use transactions for posting a payment and its allocations/shortfall treatment; the payment-posting application service is the next persistence milestone.
+- Use transactions for posting a payment and its allocations/shortfall treatment; `PaymentService::postInstallmentPayment` now posts an installment payment and its shortfall treatment in one `BEGIN IMMEDIATE` transaction. It writes the receipt, allocation, treatment event, installment adjustment/debt/arrears target, and audit record together.
 - Store timestamps in a documented canonical representation; display localized dates separately.
 - Store all monetary amounts as signed 64-bit integer DZD (with domain validation preventing invalid negative amounts where inappropriate).
 
