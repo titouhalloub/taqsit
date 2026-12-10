@@ -1,0 +1,39 @@
+name: C++ CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check whitespace errors
+        run: git diff --check HEAD^ HEAD
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ libsqlite3-dev qtbase5-dev
+
+      - name: Configure
+        run: cmake -S . -B build -DTAQSIT_BUILD_TESTS=ON -DTAQSIT_BUILD_DESKTOP_UI=ON
+
+      - name: Show compiler versions
+        run: |
+          cmake --version
+          g++ --version
+
+      - name: Build
+        run: cmake --build build --parallel 2
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure

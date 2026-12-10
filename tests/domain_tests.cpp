@@ -1,11 +1,16 @@
 #include "domain/date.h"
 #include "domain/installment_schedule.h"
 #include "domain/money.h"
+#include "domain/shortfall_treatment.h"
+#include "application/payment_service.h"
+#include "application/master_data_service.h"
+#include "storage/database.h"
 
 #include <cassert>
 #include <cstdint>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 
 using namespace taqsit;
 
@@ -43,6 +48,182 @@ int main() {
 
     rejected = false;
     try { (void)buildInstallmentSchedule(Money(100), 0, Date{2027, 1, 1}); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    assert(rejected);
+
+    // Shortfall treatment: transfer requires an explicitly selected, different installment.
+    auto transfer = buildShortfallTreatmentPlan(
+        10, 20, 30, 40, Money(3000),
+        ShortfallTreatment::TransferToInstallment, 11
+    );
+    assert(transfer.amount == Money(3000));
+    assert(transfer.targetKind == ShortfallTargetKind::Installment);
+    assert(transfer.targetInstallmentId && *transfer.targetInstallmentId == 11);
+
+    // Deferred debt and arrears each have their own exclusive target kind.
+    auto deferred = buildShortfallTreatmentPlan(
+        10, 21, 30, 40, Money(3000), ShortfallTreatment::DeferAsSeparateDebt
+    );
+    assert(deferred.targetKind == ShortfallTargetKind::DeferredDebt);
+    assert(!deferred.targetInstallmentId);
+
+    auto arrears = buildShortfallTreatmentPlan(
+        10, 22, 30, 40, Money(3000), ShortfallTreatment::KeepAsArrears
+    );
+    assert(arrears.targetKind == ShortfallTargetKind::Arrears);
+    assert(!arrears.targetInstallmentId);
+
+    // Invalid or ambiguous treatment choices are rejected.
+    rejected = false;
+    try {
+        (void)buildShortfallTreatmentPlan(10, 20, 30, 40, Money(3000),
+            ShortfallTreatment::TransferToInstallment);
+    } catch (const std::invalid_argument&) { rejected = true; }
+    assert(rejected);
+
+    rejected = false;
+    try {
+        (void)buildShortfallTreatmentPlan(10, 20, 30, 40, Money(3000),
+            ShortfallTreatment::TransferToInstallment, 10);
+    } catch (const std::invalid_argument&) { rejected = true; }
+    assert(rejected);
+
+    rejected = false;
+    try {
+        (void)buildShortfallTreatmentPlan(10, 20, 30, 40, Money(0),
+            ShortfallTreatment::KeepAsArrears);
+    } catch (const std::invalid_argument&) { rejected = true; }
+    assert(rejected);
+
+    rejected = false;
+    try {
+        (void)buildShortfallTreatmentPlan(10, 20, 30, 40, Money(3000),
+            ShortfallTreatment::KeepAsArrears, 12);
+    } catch (const std::invalid_argument&) { rejected = true; }
+    assert(rejected);
+
+
+    // SQLite schema migration is repeatable and enforces ownership boundaries.
+    Database database(":memory:");
+    database.migrate();
+    database.migrate();
+    assert(database.scalarInt("PRAGMA user_version;") == 2);
+    assert(database.scalarInt("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';") == 12);
+
+    database.execute("INSERT INTO beneficiaries(id, beneficiary_number, full_name, registered_at) VALUES (1, 'B-001', 'Test One', '2027-01-01');");
+    database.execute("INSERT INTO beneficiaries(id, beneficiary_number, full_name, registered_at) VALUES (2, 'B-002', 'Test Two', '2027-01-01');");
+    database.execute("INSERT INTO contracts(id, contract_number, beneficiary_id, item_description, total_price_dzd, down_payment_dzd, financed_balance_dzd, installment_count, installment_amount_dzd, first_due_date) VALUES (1, 'C-001', 1, 'Item', 10000, 0, 10000, 1, 10000, '2027-02-01');");
+    database.execute("INSERT INTO contracts(id, contract_number, beneficiary_id, item_description, total_price_dzd, down_payment_dzd, financed_balance_dzd, installment_count, installment_amount_dzd, first_due_date) VALUES (2, 'C-002', 2, 'Item', 10000, 0, 10000, 1, 10000, '2027-02-01');");
+    database.execute("INSERT INTO installments(id, contract_id, sequence_number, due_date, scheduled_amount_dzd) VALUES (1, 1, 1, '2027-02-01', 10000);");
+    database.execute("INSERT INTO installments(id, contract_id, sequence_number, due_date, scheduled_amount_dzd) VALUES (2, 2, 1, '2027-02-01', 10000);");
+    database.execute("INSERT INTO payments(id, receipt_number, contract_id, paid_at, amount_dzd) VALUES (1, 'R-001', 1, '2027-02-01', 7000);");
+    database.execute("INSERT INTO payment_allocations(payment_id, target_type, target_id, amount_dzd) VALUES (1, 'installment', 1, 7000);");
+
+    rejected = false;
+    try {
+        database.execute("INSERT INTO payment_allocations(payment_id, target_type, target_id, amount_dzd) VALUES (1, 'installment', 2, 1);");
+    } catch (const std::runtime_error&) { rejected = true; }
+    assert(rejected);
+
+    rejected = false;
+    try {
+        database.execute("INSERT INTO shortfall_events(source_installment_id, source_payment_id, shortfall_amount_dzd, treatment, target_installment_id) VALUES (1, 1, 3000, 'transfer_to_installment', 1);");
+    } catch (const std::runtime_error&) { rejected = true; }
+    assert(rejected);
+
+    // Transactional installment payment and three shortfall paths.
+    Database paymentDb(":memory:");
+    paymentDb.migrate();
+    paymentDb.execute("INSERT INTO beneficiaries(id,beneficiary_number,full_name,registered_at) VALUES(1,'B-1','Beneficiary','2027-01-01');");
+    paymentDb.execute("INSERT INTO contracts(id,contract_number,beneficiary_id,item_description,total_price_dzd,down_payment_dzd,financed_balance_dzd,installment_count,installment_amount_dzd,first_due_date) VALUES(1,'C-1',1,'Item',30000,0,30000,3,10000,'2027-01-01');");
+    paymentDb.execute("INSERT INTO installments(id,contract_id,sequence_number,due_date,scheduled_amount_dzd) VALUES(1,1,1,'2027-01-01',10000);");
+    paymentDb.execute("INSERT INTO installments(id,contract_id,sequence_number,due_date,scheduled_amount_dzd) VALUES(2,1,2,'2027-02-01',10000);");
+    PaymentService paymentService(paymentDb);
+    InstallmentPaymentRequest transferRequest{1,"R-100","2027-01-01",Money(7000),"cash","",ShortfallTreatment::TransferToInstallment,2};
+    auto postedTransfer = paymentService.postInstallmentPayment(transferRequest);
+    assert(postedTransfer.shortfall == Money(3000));
+    assert(postedTransfer.shortfallEventId.has_value());
+    assert(paymentDb.scalarInt("SELECT COUNT(*) FROM installment_adjustments WHERE shortfall_event_id=(SELECT id FROM shortfall_events WHERE source_payment_id=(SELECT id FROM payments WHERE receipt_number='R-100'));") == 2);
+    assert(paymentDb.scalarInt("SELECT SUM(amount_dzd) FROM installment_adjustments WHERE installment_id=1 AND status='active';") == -3000);
+    assert(paymentDb.scalarInt("SELECT SUM(amount_dzd) FROM installment_adjustments WHERE installment_id=2 AND status='active';") == 3000);
+    assert(paymentDb.scalarInt("SELECT scheduled_amount_dzd FROM installments WHERE id=2;") == 13000);
+    paymentDb.execute("INSERT INTO installments(id,contract_id,sequence_number,due_date,scheduled_amount_dzd) VALUES(3,1,3,'2027-03-01',10000);");
+    InstallmentPaymentRequest debtRequest{3,"R-101","2027-03-01",Money(6000),"cash","",ShortfallTreatment::DeferAsSeparateDebt,std::nullopt};
+    auto postedDebt = paymentService.postInstallmentPayment(debtRequest);
+    assert(postedDebt.shortfall == Money(4000));
+    assert(paymentDb.scalarInt("SELECT COUNT(*) FROM deferred_debts WHERE source_shortfall_event_id=(SELECT id FROM shortfall_events WHERE source_payment_id=(SELECT id FROM payments WHERE receipt_number='R-101'));") == 1);
+    const auto deferredDebtId = paymentDb.scalarInt("SELECT id FROM deferred_debts LIMIT 1;");
+    auto partialDebtSettlement = paymentService.postObligationSettlement(ObligationKind::DeferredDebt,
+        ObligationSettlementRequest{deferredDebtId,"R-105","2027-03-02",Money(1500),"cash","partial debt settlement"});
+    assert(partialDebtSettlement.outstandingAfter == Money(2500));
+    auto finalDebtSettlement = paymentService.postObligationSettlement(ObligationKind::DeferredDebt,
+        ObligationSettlementRequest{deferredDebtId,"R-106","2027-03-03",Money(2500),"cash","final debt settlement"});
+    assert(finalDebtSettlement.outstandingAfter == Money(0));
+    assert(paymentDb.scalarInt("SELECT COUNT(*) FROM deferred_debts WHERE id=" + std::to_string(deferredDebtId) + " AND status='settled';") == 1);
+
+    paymentDb.execute("INSERT INTO installments(id,contract_id,sequence_number,due_date,scheduled_amount_dzd) VALUES(4,1,4,'2027-04-01',5000);");
+    InstallmentPaymentRequest fullRequest{4,"R-102","2027-04-01",Money(5000),"cash","",std::nullopt,std::nullopt};
+    auto postedFull = paymentService.postInstallmentPayment(fullRequest);
+    assert(postedFull.shortfall == Money(0));
+    assert(!postedFull.shortfallEventId);
+    paymentDb.execute("INSERT INTO installments(id,contract_id,sequence_number,due_date,scheduled_amount_dzd) VALUES(5,1,5,'2027-05-01',5000);");
+    InstallmentPaymentRequest arrearsRequest{5,"R-103","2027-05-01",Money(2000),"cash","",ShortfallTreatment::KeepAsArrears,std::nullopt};
+    auto postedArrears = paymentService.postInstallmentPayment(arrearsRequest);
+    assert(postedArrears.shortfall == Money(3000));
+    assert(paymentDb.scalarInt("SELECT COUNT(*) FROM arrears WHERE source_shortfall_event_id=(SELECT id FROM shortfall_events WHERE source_payment_id=(SELECT id FROM payments WHERE receipt_number='R-103'));") == 1);
+    const auto arrearsId = paymentDb.scalarInt("SELECT id FROM arrears LIMIT 1;");
+    auto partialArrearsSettlement = paymentService.postObligationSettlement(ObligationKind::Arrears,
+        ObligationSettlementRequest{arrearsId,"R-107","2027-05-03",Money(1000),"cash","partial arrears settlement"});
+    assert(partialArrearsSettlement.outstandingAfter == Money(2000));
+    auto finalArrearsSettlement = paymentService.postObligationSettlement(ObligationKind::Arrears,
+        ObligationSettlementRequest{arrearsId,"R-108","2027-05-04",Money(2000),"cash","final arrears settlement"});
+    assert(finalArrearsSettlement.outstandingAfter == Money(0));
+    assert(paymentDb.scalarInt("SELECT COUNT(*) FROM arrears WHERE id=" + std::to_string(arrearsId) + " AND status='settled';") == 1);
+
+    rejected = false;
+    try {
+        InstallmentPaymentRequest missingChoice{5,"R-104","2027-05-02",Money(1000),"cash","",std::nullopt,std::nullopt};
+        (void)paymentService.postInstallmentPayment(missingChoice);
+    } catch (const std::invalid_argument&) { rejected = true; }
+    assert(rejected);
+
+    // Beneficiary limit, archival, contract creation, and schedule persistence.
+    Database masterDb(":memory:");
+    masterDb.migrate();
+    BeneficiaryService beneficiaries(masterDb);
+    beneficiaries.setActiveLimit(1);
+    const auto firstBeneficiary = beneficiaries.create(NewBeneficiary{"Customer One","555","Address","2027-01-01"});
+    assert(firstBeneficiary.beneficiaryNumber == "B-000001");
+    auto listedBeneficiaries = beneficiaries.list();
+    assert(listedBeneficiaries.size() == 1);
+    assert(listedBeneficiaries.front().fullName == "Customer One");
+    assert(listedBeneficiaries.front().status == "active");
+    rejected = false;
+    try { (void)beneficiaries.create(NewBeneficiary{"Customer Two","","","2027-01-02"}); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    assert(rejected);
+    ContractService contracts(masterDb);
+    const auto contract = contracts.create(NewContract{firstBeneficiary.id,"Refrigerator",Money(10001),Money(1),3,Date{2027,1,31}});
+    assert(contract.financedBalance == Money(10000));
+    assert(masterDb.scalarInt("SELECT COUNT(*) FROM installments WHERE contract_id=1;") == 3);
+    const auto listedContracts = contracts.listForBeneficiary(firstBeneficiary.id);
+    assert(listedContracts.size() == 1);
+    assert(listedContracts.front().contractNumber == "C-000001");
+    assert(listedContracts.front().financedBalance == Money(10000));
+    const auto listedInstallments = contracts.listInstallments(contract.id);
+    assert(listedInstallments.size() == 3);
+    assert(listedInstallments.front().scheduledAmount == Money(3334));
+    assert(masterDb.scalarInt("SELECT SUM(scheduled_amount_dzd) FROM installments WHERE contract_id=1;") == 10000);
+    assert(masterDb.scalarInt("SELECT scheduled_amount_dzd FROM installments WHERE contract_id=1 AND sequence_number=1;") == 3334);
+    assert(masterDb.scalarInt("SELECT COUNT(*) FROM installments WHERE contract_id=1 AND due_date IN ('2027-02-28','2027-03-31');") == 2);
+    beneficiaries.close(firstBeneficiary.id,"Customer account closed by operator");
+    listedBeneficiaries = beneficiaries.list();
+    assert(listedBeneficiaries.front().status == "closed");
+    assert(masterDb.scalarInt("SELECT COUNT(*) FROM contracts WHERE beneficiary_id=1;") == 1);
+    const auto secondBeneficiary = beneficiaries.create(NewBeneficiary{"Customer Two","","","2027-01-02"});
+    assert(secondBeneficiary.beneficiaryNumber == "B-000002");
+    rejected = false;
+    try { (void)contracts.create(NewContract{secondBeneficiary.id,"Invalid",Money(100),Money(101),2,Date{2027,1,1}}); }
     catch (const std::invalid_argument&) { rejected = true; }
     assert(rejected);
 

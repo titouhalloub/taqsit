@@ -1,0 +1,307 @@
+#include "storage/database.h"
+
+#include <stdexcept>
+#include <string>
+
+namespace taqsit {
+namespace {
+
+const char* kInitialSchema = R"SQL(
+CREATE TABLE app_meta (
+    key TEXT PRIMARY KEY NOT NULL,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE settings (
+    key TEXT PRIMARY KEY NOT NULL,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE beneficiaries (
+    id INTEGER PRIMARY KEY,
+    beneficiary_number TEXT NOT NULL UNIQUE,
+    full_name TEXT NOT NULL CHECK(length(trim(full_name)) > 0),
+    phone TEXT,
+    address TEXT,
+    registered_at TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','closed')),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE contracts (
+    id INTEGER PRIMARY KEY,
+    contract_number TEXT NOT NULL UNIQUE,
+    beneficiary_id INTEGER NOT NULL REFERENCES beneficiaries(id),
+    item_description TEXT NOT NULL,
+    total_price_dzd INTEGER NOT NULL CHECK(total_price_dzd >= 0),
+    down_payment_dzd INTEGER NOT NULL CHECK(down_payment_dzd >= 0),
+    financed_balance_dzd INTEGER NOT NULL CHECK(financed_balance_dzd >= 0),
+    installment_count INTEGER NOT NULL CHECK(installment_count > 0),
+    installment_amount_dzd INTEGER NOT NULL CHECK(installment_amount_dzd >= 0),
+    first_due_date TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','completed','cancelled')),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CHECK(total_price_dzd = down_payment_dzd + financed_balance_dzd)
+);
+
+CREATE TABLE installments (
+    id INTEGER PRIMARY KEY,
+    contract_id INTEGER NOT NULL REFERENCES contracts(id),
+    sequence_number INTEGER NOT NULL CHECK(sequence_number > 0),
+    due_date TEXT NOT NULL,
+    scheduled_amount_dzd INTEGER NOT NULL CHECK(scheduled_amount_dzd >= 0),
+    paid_amount_dzd INTEGER NOT NULL DEFAULT 0 CHECK(paid_amount_dzd >= 0),
+    status TEXT NOT NULL DEFAULT 'unpaid' CHECK(status IN ('unpaid','partial','paid','cancelled')),
+    UNIQUE(contract_id, sequence_number),
+    CHECK(paid_amount_dzd <= scheduled_amount_dzd)
+);
+
+CREATE TABLE payments (
+    id INTEGER PRIMARY KEY,
+    receipt_number TEXT NOT NULL UNIQUE,
+    contract_id INTEGER NOT NULL REFERENCES contracts(id),
+    paid_at TEXT NOT NULL,
+    amount_dzd INTEGER NOT NULL CHECK(amount_dzd > 0),
+    payment_method TEXT NOT NULL DEFAULT 'cash',
+    notes TEXT,
+    status TEXT NOT NULL DEFAULT 'posted' CHECK(status IN ('posted','reversed')),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE deferred_debts (
+    id INTEGER PRIMARY KEY,
+    beneficiary_id INTEGER NOT NULL REFERENCES beneficiaries(id),
+    contract_id INTEGER NOT NULL REFERENCES contracts(id),
+    source_shortfall_event_id INTEGER NOT NULL UNIQUE REFERENCES shortfall_events(id),
+    original_amount_dzd INTEGER NOT NULL CHECK(original_amount_dzd > 0),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','settled','cancelled'))
+);
+
+CREATE TABLE arrears (
+    id INTEGER PRIMARY KEY,
+    beneficiary_id INTEGER NOT NULL REFERENCES beneficiaries(id),
+    contract_id INTEGER NOT NULL REFERENCES contracts(id),
+    source_shortfall_event_id INTEGER NOT NULL UNIQUE,
+    original_amount_dzd INTEGER NOT NULL CHECK(original_amount_dzd > 0),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','settled','cancelled'))
+);
+
+CREATE TABLE shortfall_events (
+    id INTEGER PRIMARY KEY,
+    source_installment_id INTEGER NOT NULL REFERENCES installments(id),
+    source_payment_id INTEGER NOT NULL UNIQUE REFERENCES payments(id),
+    shortfall_amount_dzd INTEGER NOT NULL CHECK(shortfall_amount_dzd > 0),
+    treatment TEXT NOT NULL CHECK(treatment IN ('transfer_to_installment','defer_as_debt','keep_as_arrears')),
+    target_installment_id INTEGER REFERENCES installments(id),
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','reversed')),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CHECK(
+        (treatment = 'transfer_to_installment' AND target_installment_id IS NOT NULL
+            AND target_installment_id <> source_installment_id)
+        OR
+        (treatment IN ('defer_as_debt','keep_as_arrears') AND target_installment_id IS NULL)
+    )
+);
+
+CREATE TABLE payment_allocations (
+    id INTEGER PRIMARY KEY,
+    payment_id INTEGER NOT NULL REFERENCES payments(id),
+    target_type TEXT NOT NULL CHECK(target_type IN ('installment','deferred_debt','arrears')),
+    target_id INTEGER NOT NULL CHECK(target_id > 0),
+    amount_dzd INTEGER NOT NULL CHECK(amount_dzd > 0),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE audit_log (
+    id INTEGER PRIMARY KEY,
+    entity_type TEXT NOT NULL,
+    entity_id INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    before_json TEXT,
+    after_json TEXT,
+    reason TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX idx_contracts_beneficiary ON contracts(beneficiary_id);
+CREATE INDEX idx_installments_due_date ON installments(due_date);
+CREATE INDEX idx_payments_contract_date ON payments(contract_id, paid_at);
+CREATE INDEX idx_allocations_target ON payment_allocations(target_type, target_id);
+CREATE INDEX idx_shortfall_source_installment ON shortfall_events(source_installment_id);
+CREATE INDEX idx_debts_contract ON deferred_debts(contract_id, status);
+CREATE INDEX idx_arrears_contract ON arrears(contract_id, status);
+
+CREATE TRIGGER validate_allocation_target_insert
+BEFORE INSERT ON payment_allocations
+BEGIN
+    SELECT CASE
+        WHEN NEW.target_type = 'installment' AND NOT EXISTS (
+            SELECT 1 FROM installments i
+            JOIN payments p ON p.id = NEW.payment_id
+            WHERE i.id = NEW.target_id AND i.contract_id = p.contract_id
+        ) THEN RAISE(ABORT, 'allocation installment target is invalid')
+        WHEN NEW.target_type = 'deferred_debt' AND NOT EXISTS (
+            SELECT 1 FROM deferred_debts d
+            JOIN payments p ON p.id = NEW.payment_id
+            WHERE d.id = NEW.target_id AND d.contract_id = p.contract_id
+        ) THEN RAISE(ABORT, 'allocation deferred debt target is invalid')
+        WHEN NEW.target_type = 'arrears' AND NOT EXISTS (
+            SELECT 1 FROM arrears a
+            JOIN payments p ON p.id = NEW.payment_id
+            WHERE a.id = NEW.target_id AND a.contract_id = p.contract_id
+        ) THEN RAISE(ABORT, 'allocation arrears target is invalid')
+    END;
+END;
+
+CREATE TRIGGER validate_allocation_target_update
+BEFORE UPDATE OF payment_id, target_type, target_id ON payment_allocations
+BEGIN
+    SELECT CASE
+        WHEN NEW.target_type = 'installment' AND NOT EXISTS (
+            SELECT 1 FROM installments i
+            JOIN payments p ON p.id = NEW.payment_id
+            WHERE i.id = NEW.target_id AND i.contract_id = p.contract_id
+        ) THEN RAISE(ABORT, 'allocation installment target is invalid')
+        WHEN NEW.target_type = 'deferred_debt' AND NOT EXISTS (
+            SELECT 1 FROM deferred_debts d
+            JOIN payments p ON p.id = NEW.payment_id
+            WHERE d.id = NEW.target_id AND d.contract_id = p.contract_id
+        ) THEN RAISE(ABORT, 'allocation deferred debt target is invalid')
+        WHEN NEW.target_type = 'arrears' AND NOT EXISTS (
+            SELECT 1 FROM arrears a
+            JOIN payments p ON p.id = NEW.payment_id
+            WHERE a.id = NEW.target_id AND a.contract_id = p.contract_id
+        ) THEN RAISE(ABORT, 'allocation arrears target is invalid')
+    END;
+END;
+
+CREATE TRIGGER validate_deferred_debt_source
+BEFORE INSERT ON deferred_debts
+BEGIN
+    SELECT CASE WHEN NOT EXISTS (
+        SELECT 1 FROM shortfall_events e
+        JOIN installments i ON i.id = e.source_installment_id
+        WHERE e.id = NEW.source_shortfall_event_id
+          AND e.treatment = 'defer_as_debt'
+          AND i.contract_id = NEW.contract_id
+    ) THEN RAISE(ABORT, 'deferred debt source event is invalid') END;
+END;
+
+CREATE TRIGGER validate_arrears_source
+BEFORE INSERT ON arrears
+BEGIN
+    SELECT CASE WHEN NOT EXISTS (
+        SELECT 1 FROM shortfall_events e
+        JOIN installments i ON i.id = e.source_installment_id
+        WHERE e.id = NEW.source_shortfall_event_id
+          AND e.treatment = 'keep_as_arrears'
+          AND i.contract_id = NEW.contract_id
+    ) THEN RAISE(ABORT, 'arrears source event is invalid') END;
+END;
+
+INSERT INTO app_meta(key, value) VALUES
+    ('database_format_version', '1'),
+    ('currency', 'DZD'),
+    ('export_format_version', '1');
+)SQL";
+
+const char* kMigration2 = R"SQL(
+CREATE TABLE installment_adjustments (
+    id INTEGER PRIMARY KEY,
+    installment_id INTEGER NOT NULL REFERENCES installments(id),
+    shortfall_event_id INTEGER NOT NULL REFERENCES shortfall_events(id),
+    amount_dzd INTEGER NOT NULL CHECK(amount_dzd <> 0),
+    kind TEXT NOT NULL CHECK(kind IN ('shortfall_reclassification','shortfall_transfer_in')),
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','reversed')),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_installment_adjustments_installment ON installment_adjustments(installment_id, status);
+CREATE INDEX idx_installment_adjustments_event ON installment_adjustments(shortfall_event_id);
+CREATE TRIGGER validate_installment_adjustment_insert BEFORE INSERT ON installment_adjustments BEGIN
+  SELECT CASE
+    WHEN NEW.kind='shortfall_reclassification' AND NOT EXISTS (SELECT 1 FROM shortfall_events e WHERE e.id=NEW.shortfall_event_id AND e.source_installment_id=NEW.installment_id AND NEW.amount_dzd=-e.shortfall_amount_dzd) THEN RAISE(ABORT, 'invalid source adjustment')
+    WHEN NEW.kind='shortfall_transfer_in' AND NOT EXISTS (SELECT 1 FROM shortfall_events e WHERE e.id=NEW.shortfall_event_id AND e.treatment='transfer_to_installment' AND e.target_installment_id=NEW.installment_id AND NEW.amount_dzd=e.shortfall_amount_dzd) THEN RAISE(ABORT, 'invalid destination adjustment')
+  END;
+END;
+)SQL";
+std::string errorMessage(sqlite3* db, const std::string& prefix) {
+    return prefix + ": " + (db ? sqlite3_errmsg(db) : "SQLite unavailable");
+}
+
+} // namespace
+
+Database::Database(const std::string& path) {
+    const int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX;
+    if (sqlite3_open_v2(path.c_str(), &db_, flags, nullptr) != SQLITE_OK) {
+        const auto message = errorMessage(db_, "Cannot open Taqsit database");
+        if (db_) sqlite3_close(db_);
+        db_ = nullptr;
+        throw std::runtime_error(message);
+    }
+    sqlite3_busy_timeout(db_, 5000);
+    execute("PRAGMA foreign_keys = ON;");
+}
+
+Database::~Database() {
+    if (db_) sqlite3_close(db_);
+}
+
+void Database::execute(const std::string& sql) {
+    char* error = nullptr;
+    const int result = sqlite3_exec(db_, sql.c_str(), nullptr, nullptr, &error);
+    if (result != SQLITE_OK) {
+        const std::string message = error ? error : sqlite3_errmsg(db_);
+        sqlite3_free(error);
+        throw std::runtime_error("SQLite execution failed: " + message);
+    }
+}
+
+std::int64_t Database::scalarInt(const std::string& sql) const {
+    sqlite3_stmt* statement = nullptr;
+    if (sqlite3_prepare_v2(db_, sql.c_str(), -1, &statement, nullptr) != SQLITE_OK)
+        throw std::runtime_error(errorMessage(db_, "Cannot prepare scalar query"));
+    const int step = sqlite3_step(statement);
+    if (step != SQLITE_ROW) {
+        const auto message = errorMessage(db_, "Scalar query returned no row");
+        sqlite3_finalize(statement);
+        throw std::runtime_error(message);
+    }
+    const auto value = sqlite3_column_int64(statement, 0);
+    sqlite3_finalize(statement);
+    return value;
+}
+
+void Database::migrate() {
+    auto version = scalarInt("PRAGMA user_version;");
+    if (version > 2) throw std::runtime_error("Database schema is newer than this Taqsit build");
+    if (version == 0) {
+        execute("BEGIN IMMEDIATE;");
+        try {
+            execute(kInitialSchema);
+            execute("PRAGMA user_version = 1;");
+            execute("COMMIT;");
+            version = 1;
+        } catch (...) {
+            try { execute("ROLLBACK;"); } catch (...) {}
+            throw;
+        }
+    }
+    if (version < 2) {
+        execute("BEGIN IMMEDIATE;");
+        try {
+            execute(kMigration2);
+            execute("PRAGMA user_version = 2;");
+            execute("COMMIT;");
+        } catch (...) {
+            try { execute("ROLLBACK;"); } catch (...) {}
+            throw;
+        }
+    }
+}
+
+} // namespace taqsit

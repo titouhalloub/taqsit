@@ -1,6 +1,6 @@
 # Data model (initial proposal)
 
-All amounts are integer DZD stored in SQLite INTEGER columns. All tables use stable primary keys. Exact column constraints and migrations will be implemented and tested with the persistence layer.
+All amounts are integer DZD stored in SQLite INTEGER columns. All tables use stable primary keys. The SQLite schema is implemented in `src/storage/database.cpp`; `PRAGMA user_version` records schema version 2 and migrations run transactionally.
 
 ## Core tables
 
@@ -40,7 +40,7 @@ Key/value settings including active-beneficiary limit, locale, and receipt/repor
 - sequence_number
 - due_date
 - scheduled_amount_dzd
-- paid_amount_dzd (derived or maintained transactionally; one strategy must be selected consistently)
+- paid_amount_dzd (maintained transactionally with allocations)
 - status
 - unique(contract_id, sequence_number)
 
@@ -63,7 +63,18 @@ Key/value settings including active-beneficiary limit, locale, and receipt/repor
 - amount_dzd
 - created_at
 
-Allocation target integrity must be enforced by application services and, where practical, database constraints/triggers. Total active allocations for a payment must equal its amount, except for an explicitly modelled unallocated-credit workflow (not part of the initial scope).
+SQLite insert/update triggers currently validate that allocation targets exist and belong to the same contract as the payment. Application services must additionally enforce available balances and total allocation reconciliation. Total active allocations for a payment must equal its amount, except for an explicitly modelled unallocated-credit workflow (not part of the initial scope).
+
+### installment_adjustments
+- id
+- installment_id (FK)
+- shortfall_event_id (FK)
+- amount_dzd (signed; negative reclassifies the source obligation, positive records the transfer destination)
+- kind
+- status
+- created_at
+
+For a transfer, the destination installment's scheduled amount is increased and the positive adjustment preserves the audit trail. Outstanding installment balances use the scheduled amount, negative active reclassifications, and posted payment allocations. Positive transfer-in rows are audit evidence and are not added a second time to the balance.
 
 ### shortfall_events
 - id
@@ -72,10 +83,10 @@ Allocation target integrity must be enforced by application services and, where 
 - shortfall_amount_dzd
 - treatment (transfer_to_installment/defer_as_debt/keep_as_arrears)
 - target_installment_id (nullable FK)
-- deferred_debt_id (nullable FK)
-- arrears_id (nullable FK)
 - status
 - created_at
+
+The matching `deferred_debts` or `arrears` row points back to the event through its unique `source_shortfall_event_id`. A transfer instead stores its explicitly selected `target_installment_id`. The event's CHECK constraint requires the transfer target and forbids it for the other two treatments; the source payment is unique so one payment cannot create duplicate shortfall events.
 
 Exactly one treatment target is valid for each event. For transfer, the target installment is operator-selected and must be valid. The event must not increase the original installment's outstanding amount after its shortfall has been transferred.
 
@@ -85,7 +96,7 @@ Exactly one treatment target is valid for each event. For transfer, the target i
 - contract_id (FK)
 - source_shortfall_event_id (unique FK)
 - original_amount_dzd
-- outstanding_amount_dzd (or derive from debt allocations)
+- outstanding balance is derived from original amount less valid settlement allocations; it is not stored as a second source of truth
 - created_at
 - status
 
@@ -95,7 +106,7 @@ Exactly one treatment target is valid for each event. For transfer, the target i
 - contract_id (FK)
 - source_shortfall_event_id (unique FK)
 - original_amount_dzd
-- outstanding_amount_dzd (or derive from settlement allocations)
+- outstanding balance is derived from original amount less valid settlement allocations; it is not stored as a second source of truth
 - status
 - created_at
 

@@ -65,3 +65,14 @@ Reports should separately expose:
 - total collected payments.
 
 The total outstanding must count each obligation once and only once.
+
+
+## Implemented payment-service behavior
+
+The current application service posts one payment against one installment in a single SQLite transaction. A partial payment requires exactly one treatment choice. It records the payment, allocation, shortfall event, source reclassification, selected destination/debt/arrears record, and audit entries before committing.
+
+For a transfer, the destination installment's scheduled amount is increased and the transfer is retained as an adjustment row. The source installment is reclassified by a negative adjustment so its unpaid portion is not counted twice.
+
+Deferred debts and arrears can each receive multiple settlement payments. Their remaining balances are derived from the original obligation amount less allocations belonging to posted payments. The status changes to settled only when the derived balance reaches zero.
+
+The current service scope is deliberately one installment per receipt. Reversal/correction workflows and multi-target receipt splitting remain separate implementation work.
