@@ -195,4 +195,39 @@ ContractRecord ContractService::create(const NewContract& request) {
     }
 }
 
+
+std::vector<ContractListItem> ContractService::listForBeneficiary(std::int64_t beneficiaryId) const {
+    if (beneficiaryId <= 0) throw std::invalid_argument("Beneficiary ID must be positive");
+    Stmt query(database_.handle(),
+        "SELECT id, contract_number, item_description, total_price_dzd, down_payment_dzd, "
+        "financed_balance_dzd, installment_count, status FROM contracts "
+        "WHERE beneficiary_id=? ORDER BY id DESC");
+    query.integer(1, beneficiaryId);
+    std::vector<ContractListItem> result;
+    while (query.row()) {
+        result.push_back(ContractListItem{
+            query.number(0), query.value(1), query.value(2),
+            Money(query.number(3)), Money(query.number(4)), Money(query.number(5)),
+            static_cast<int>(query.number(6)), query.value(7)
+        });
+    }
+    return result;
+}
+
+std::vector<InstallmentListItem> ContractService::listInstallments(std::int64_t contractId) const {
+    if (contractId <= 0) throw std::invalid_argument("Contract ID must be positive");
+    Stmt query(database_.handle(),
+        "SELECT id, sequence_number, due_date, scheduled_amount_dzd, paid_amount_dzd, status "
+        "FROM installments WHERE contract_id=? ORDER BY sequence_number");
+    query.integer(1, contractId);
+    std::vector<InstallmentListItem> result;
+    while (query.row()) {
+        result.push_back(InstallmentListItem{
+            query.number(0), static_cast<int>(query.number(1)), query.value(2),
+            Money(query.number(3)), Money(query.number(4)), query.value(5)
+        });
+    }
+    return result;
+}
+
 } // namespace taqsit
