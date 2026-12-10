@@ -47,6 +47,7 @@ QString statusText(const std::string& value) {
     if (value == "paid") return QStringLiteral("مدفوع");
     if (value == "settled") return QStringLiteral("مسدد بالكامل");
     if (value == "closed") return QStringLiteral("مؤرشف");
+    if (value == "reversed") return QStringLiteral("معكوس");
     return QString::fromStdString(value);
 }
 
@@ -75,11 +76,13 @@ public:
         archiveButton_ = new QPushButton(QStringLiteral("أرشفة المستفيد"));
         auto* addContractButton = new QPushButton(QStringLiteral("إنشاء عقد"));
         auto* postPaymentButton = new QPushButton(QStringLiteral("تسجيل دفعة للقسط المحدد"));
+        auto* paymentHistoryButton = new QPushButton(QStringLiteral("سجل الدفعات وتصحيحها"));
         beneficiaryActions->addWidget(addBeneficiaryButton);
         beneficiaryActions->addWidget(archiveButton_);
         beneficiaryActions->addStretch();
         beneficiaryActions->addWidget(addContractButton);
         beneficiaryActions->addWidget(postPaymentButton);
+        beneficiaryActions->addWidget(paymentHistoryButton);
         root->addLayout(beneficiaryActions);
 
         auto* beneficiaryTitle = new QLabel(QStringLiteral("المستفيدون"));
@@ -128,6 +131,7 @@ public:
         connect(archiveButton_, &QPushButton::clicked, this, [this] { archiveBeneficiary(); });
         connect(addContractButton, &QPushButton::clicked, this, [this] { addContract(); });
         connect(postPaymentButton, &QPushButton::clicked, this, [this] { postInstallmentPayment(); });
+        connect(paymentHistoryButton, &QPushButton::clicked, this, [this] { openPaymentHistory(); });
         connect(beneficiariesTable_, &QTableWidget::itemSelectionChanged, this, [this] { refreshContracts(); });
         connect(contractsTable_, &QTableWidget::itemSelectionChanged, this, [this] { refreshInstallments(); });
         refreshBeneficiaries();
@@ -400,6 +404,83 @@ private:
         } catch (const std::exception& error) {
             showError(QStringLiteral("تعذر تسجيل التسديد"), error);
         }
+    }
+
+
+    void openPaymentHistory() {
+        QDialog dialog(this);
+        dialog.setWindowTitle(QStringLiteral("سجل الدفعات وتصحيحها"));
+        dialog.setLayoutDirection(Qt::RightToLeft);
+        dialog.resize(900, 520);
+        auto* layout = new QVBoxLayout(&dialog);
+        auto* table = makeTable({QStringLiteral("رقم العملية"), QStringLiteral("رقم الوصل"),
+            QStringLiteral("التاريخ"), QStringLiteral("المستفيد"), QStringLiteral("العقد"),
+            QStringLiteral("المبلغ"), QStringLiteral("الحالة")});
+        layout->addWidget(table);
+        auto* actions = new QHBoxLayout;
+        auto* reverseButton = new QPushButton(QStringLiteral("عكس الدفعة المحددة"));
+        auto* closeButton = new QPushButton(QStringLiteral("إغلاق"));
+        reverseButton->setEnabled(false);
+        actions->addWidget(reverseButton);
+        actions->addStretch();
+        actions->addWidget(closeButton);
+        layout->addLayout(actions);
+
+        taqsit::PaymentService payments(database_);
+        const auto refresh = [&] {
+            const auto rows = payments.listPayments();
+            table->setRowCount(static_cast<int>(rows.size()));
+            for (int row = 0; row < static_cast<int>(rows.size()); ++row) {
+                const auto& item = rows[static_cast<std::size_t>(row)];
+                auto* id = new QTableWidgetItem(QString::number(static_cast<qlonglong>(item.id)));
+                id->setData(Qt::UserRole, static_cast<qlonglong>(item.id));
+                table->setItem(row, 0, id);
+                table->setItem(row, 1, new QTableWidgetItem(QString::fromStdString(item.receiptNumber)));
+                table->setItem(row, 2, new QTableWidgetItem(QString::fromStdString(item.paidAt)));
+                table->setItem(row, 3, new QTableWidgetItem(QString::fromStdString(item.beneficiaryName)));
+                table->setItem(row, 4, new QTableWidgetItem(QString::fromStdString(item.contractNumber)));
+                table->setItem(row, 5, new QTableWidgetItem(moneyText(item.amount)));
+                auto* status = new QTableWidgetItem(statusText(item.status));
+                status->setData(Qt::UserRole, QString::fromStdString(item.status));
+                table->setItem(row, 6, status);
+            }
+            reverseButton->setEnabled(false);
+        };
+        refresh();
+        connect(table, &QTableWidget::itemSelectionChanged, &dialog, [table, reverseButton] {
+            const int row = table->currentRow();
+            reverseButton->setEnabled(row >= 0 && table->item(row, 6) &&
+                table->item(row, 6)->data(Qt::UserRole).toString() == QStringLiteral("posted"));
+        });
+        connect(reverseButton, &QPushButton::clicked, &dialog, [&] {
+            const int row = table->currentRow();
+            if (row < 0 || !table->item(row, 0)) return;
+            const auto paymentId = table->item(row, 0)->data(Qt::UserRole).toLongLong();
+            bool accepted = false;
+            const auto reason = QInputDialog::getText(&dialog, QStringLiteral("عكس دفعة"),
+                QStringLiteral("سبب العكس (إلزامي):"), QLineEdit::Normal, QString(), &accepted).trimmed();
+            if (!accepted) return;
+            if (reason.isEmpty()) {
+                QMessageBox::warning(&dialog, QStringLiteral("سبب مطلوب"),
+                    QStringLiteral("لا يمكن عكس الدفعة دون تسجيل سبب واضح."));
+                return;
+            }
+            if (QMessageBox::question(&dialog, QStringLiteral("تأكيد العكس"),
+                QStringLiteral("سيتم تسجيل حركة عكس محاسبية مع الاحتفاظ بالدفعة الأصلية. هل تريد المتابعة؟"),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+            try {
+                payments.reversePayment(paymentId, reason.toStdString());
+                refresh();
+                QMessageBox::information(&dialog, QStringLiteral("تم العكس"),
+                    QStringLiteral("تم تسجيل العكس وتحديث الأرصدة. بقيت الدفعة الأصلية محفوظة في السجل."));
+            } catch (const std::exception& error) {
+                QMessageBox::warning(&dialog, QStringLiteral("تعذر عكس الدفعة"), QString::fromUtf8(error.what()));
+            }
+        });
+        connect(closeButton, &QPushButton::clicked, &dialog, &QDialog::accept);
+        dialog.exec();
+        refreshInstallments();
+        refreshObligations(taqsit::ObligationKind::DeferredDebt);
     }
 
     void postInstallmentPayment() {
