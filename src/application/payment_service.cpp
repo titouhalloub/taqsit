@@ -232,9 +232,10 @@ ObligationSettlementResult PaymentService::postObligationSettlement(
     sqlite3* db = database_.handle();
     database_.execute("BEGIN IMMEDIATE;");
     try {
-        const std::string query = std::string("SELECT contract_id,original_amount_dzd,status,COALESCE((SELECT SUM(a.amount_dzd) FROM payment_allocations a JOIN payments p ON p.id=a.payment_id WHERE a.target_type='") + targetType + "' AND a.target_id=" + std::to_string(request.targetId) + " AND p.status='posted'),0) FROM " + table + " WHERE id=?";
+        const std::string query = std::string("SELECT contract_id,original_amount_dzd,status,COALESCE((SELECT SUM(a.amount_dzd) FROM payment_allocations a JOIN payments p ON p.id=a.payment_id WHERE a.target_type='") + targetType + "' AND a.target_id=? AND p.status='posted'),0) FROM " + table + " WHERE id=?";
         Statement obligation(db, query.c_str());
         obligation.bindInt(1, request.targetId);
+        obligation.bindInt(2, request.targetId);
         if (!obligation.row()) throw std::invalid_argument("Debt or arrears record does not exist");
         const auto contractId = obligation.integer(0);
         const auto original = obligation.integer(1);
