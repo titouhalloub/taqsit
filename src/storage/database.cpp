@@ -327,4 +327,112 @@ void Database::migrate() {
     }
 }
 
+
+namespace {
+void copyDatabase(sqlite3* destination, sqlite3* source) {
+    sqlite3_backup* backup = sqlite3_backup_init(destination, "main", source, "main");
+    if (!backup) throw std::runtime_error(std::string("Cannot initialize SQLite backup: ") + sqlite3_errmsg(destination));
+    int rc = SQLITE_OK;
+    do {
+        rc = sqlite3_backup_step(backup, -1);
+        if (rc == SQLITE_BUSY || rc == SQLITE_LOCKED) sqlite3_sleep(50);
+    } while (rc == SQLITE_BUSY || rc == SQLITE_LOCKED);
+    const int finish = sqlite3_backup_finish(backup);
+    if (rc != SQLITE_DONE || finish != SQLITE_OK)
+        throw std::runtime_error(std::string("SQLite backup failed: ") + sqlite3_errmsg(destination));
+}
+
+void validateOpenDatabase(sqlite3* db) {
+    sqlite3_stmt* check = nullptr;
+    if (sqlite3_prepare_v2(db, "PRAGMA integrity_check;", -1, &check, nullptr) != SQLITE_OK)
+        throw std::runtime_error("Backup integrity check could not be prepared");
+    const int step = sqlite3_step(check);
+    const auto* value = step == SQLITE_ROW ? sqlite3_column_text(check, 0) : nullptr;
+    const bool valid = value && std::string(reinterpret_cast<const char*>(value)) == "ok";
+    sqlite3_finalize(check);
+    if (!valid) throw std::runtime_error("Backup failed SQLite integrity_check");
+
+    if (sqlite3_prepare_v2(db, "PRAGMA user_version;", -1, &check, nullptr) != SQLITE_OK)
+        throw std::runtime_error("Backup schema version could not be read");
+    const int versionStep = sqlite3_step(check);
+    const auto version = versionStep == SQLITE_ROW ? sqlite3_column_int(check, 0) : -1;
+    sqlite3_finalize(check);
+    if (version < 1 || version > 3)
+        throw std::runtime_error("Backup schema version is unsupported");
+}
+} // namespace
+
+void Database::validateBackup(const std::string& path) {
+    if (path.empty()) throw std::invalid_argument("Backup path is required");
+    sqlite3* source = nullptr;
+    if (sqlite3_open_v2(path.c_str(), &source, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nullptr) != SQLITE_OK) {
+        const std::string message = source ? sqlite3_errmsg(source) : "SQLite unavailable";
+        if (source) sqlite3_close(source);
+        throw std::runtime_error("Cannot open backup: " + message);
+    }
+    try {
+        validateOpenDatabase(source);
+        sqlite3_close(source);
+    } catch (...) {
+        sqlite3_close(source);
+        throw;
+    }
+}
+
+void Database::backupTo(const std::string& path) const {
+    if (path.empty()) throw std::invalid_argument("Backup path is required");
+    sqlite3* destination = nullptr;
+    if (sqlite3_open_v2(path.c_str(), &destination,
+        SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nullptr) != SQLITE_OK) {
+        const std::string message = destination ? sqlite3_errmsg(destination) : "SQLite unavailable";
+        if (destination) sqlite3_close(destination);
+        throw std::runtime_error("Cannot create backup: " + message);
+    }
+    try {
+        copyDatabase(destination, db_);
+        sqlite3_close(destination);
+        destination = nullptr;
+        validateBackup(path);
+    } catch (...) {
+        if (destination) sqlite3_close(destination);
+        throw;
+    }
+}
+
+void Database::restoreFrom(const std::string& path) {
+    validateBackup(path);
+    const auto suffix = std::to_string(
+        std::chrono::high_resolution_clock::now().time_since_epoch().count());
+    const std::string safetyPath = path + ".taqsit-restore-safety-" + suffix;
+    backupTo(safetyPath);
+
+    sqlite3* source = nullptr;
+    if (sqlite3_open_v2(path.c_str(), &source, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nullptr) != SQLITE_OK) {
+        const std::string message = source ? sqlite3_errmsg(source) : "SQLite unavailable";
+        if (source) sqlite3_close(source);
+        std::remove(safetyPath.c_str());
+        throw std::runtime_error("Cannot open restore source: " + message);
+    }
+
+    try {
+        copyDatabase(db_, source);
+        sqlite3_close(source);
+        source = nullptr;
+        validateOpenDatabase(db_);
+        migrate();
+        std::remove(safetyPath.c_str());
+    } catch (...) {
+        if (source) sqlite3_close(source);
+        try {
+            sqlite3* safety = nullptr;
+            if (sqlite3_open_v2(safetyPath.c_str(), &safety, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nullptr) == SQLITE_OK) {
+                copyDatabase(db_, safety);
+                sqlite3_close(safety);
+            } else if (safety) sqlite3_close(safety);
+        } catch (...) {}
+        std::remove(safetyPath.c_str());
+        throw;
+    }
+}
+
 } // namespace taqsit
