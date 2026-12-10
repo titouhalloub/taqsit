@@ -8,6 +8,7 @@
 
 #include <cassert>
 #include <cstdio>
+#include <fstream>
 #include <cstdint>
 #include <iostream>
 #include <stdexcept>
@@ -282,6 +283,18 @@ int main() {
     assert(masterDb.scalarInt("SELECT COUNT(*) FROM beneficiaries;") == 3);
     Database::validateBackup(backupPath);
     std::remove(backupPath.c_str());
+
+
+    const std::string invalidBackupPath = "taqsit_invalid_test_backup.taqsit";
+    {
+        std::ofstream invalid(invalidBackupPath.c_str(), std::ios::binary);
+        invalid << "not a Taqsit database";
+    }
+    rejected = false;
+    try { Database::validateBackup(invalidBackupPath); }
+    catch (const std::runtime_error&) { rejected = true; }
+    assert(rejected);
+    std::remove(invalidBackupPath.c_str());
 
     std::cout << "All Taqsit domain tests passed.\n";
     return 0;
