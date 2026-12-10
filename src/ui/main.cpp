@@ -63,7 +63,7 @@ std::int64_t readAmount(const QLineEdit* field, const QString& label) {
 class MainWindow final : public QWidget {
 public:
     explicit MainWindow(taqsit::Database& database)
-        : beneficiaries_(database), contracts_(database) {
+        : database_(database), beneficiaries_(database), contracts_(database) {
         setWindowTitle(QStringLiteral("تقسيط — إدارة المستفيدين والعقود"));
         resize(1180, 760);
         setLayoutDirection(Qt::RightToLeft);
@@ -392,7 +392,6 @@ private:
                 paidAt->date().toString(Qt::ISODate).toStdString(), taqsit::Money(paid),
                 method->currentData().toString().toStdString(), std::string(), treatment, targetId
             });
-            refreshContracts();
             refreshInstallments();
             QMessageBox::information(this, QStringLiteral("تم التحصيل"),
                 QStringLiteral("تم تسجيل الدفعة. رقم العملية: %1").arg(static_cast<qlonglong>(result.paymentId)));
@@ -405,6 +404,7 @@ private:
         QMessageBox::critical(this, title, QString::fromUtf8(error.what()));
     }
 
+    taqsit::Database& database_;
     taqsit::BeneficiaryService beneficiaries_;
     taqsit::ContractService contracts_;
     QTableWidget* beneficiariesTable_ = nullptr;
