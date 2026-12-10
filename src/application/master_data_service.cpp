@@ -17,6 +17,7 @@ public:
         if (sqlite3_prepare_v2(db_, sql.c_str(), -1, &stmt_, nullptr) != SQLITE_OK) fail("prepare");
     }
     ~Stmt() { if (stmt_) sqlite3_finalize(stmt_); }
+    void close() { if (stmt_) { sqlite3_finalize(stmt_); stmt_=nullptr; } }
     void integer(int i, std::int64_t v) { if (sqlite3_bind_int64(stmt_, i, v) != SQLITE_OK) fail("bind"); }
     void text(int i, const std::string& v) { if (sqlite3_bind_text(stmt_, i, v.c_str(), -1, SQLITE_TRANSIENT) != SQLITE_OK) fail("bind"); }
     bool row() {
@@ -73,13 +74,17 @@ BeneficiaryRecord BeneficiaryService::create(const NewBeneficiary& request) {
             try { limit=std::stoll(setting.value(0)); }
             catch (...) { throw std::runtime_error("Active beneficiary limit setting is invalid"); }
         }
+        setting.close();
         Stmt count(db,"SELECT COUNT(*) FROM beneficiaries WHERE status='active'");
         count.row();
-        if(count.number(0)>=limit) throw std::invalid_argument("Active beneficiary limit has been reached");
+        const auto activeCount=count.number(0);
+        count.close();
+        if(activeCount>=limit) throw std::invalid_argument("Active beneficiary limit has been reached");
 
         Stmt next(db,"SELECT COALESCE(MAX(id),0)+1 FROM beneficiaries");
         next.row();
         const auto id=next.number(0);
+        next.close();
         const auto number=numbered("B",id);
         Stmt insert(db,"INSERT INTO beneficiaries(id,beneficiary_number,full_name,phone,address,registered_at) VALUES(?,?,?,?,?,?)");
         insert.integer(1,id); insert.text(2,number); insert.text(3,request.fullName);
@@ -145,10 +150,12 @@ ContractRecord ContractService::create(const NewContract& request) {
         beneficiary.integer(1,request.beneficiaryId);
         if(!beneficiary.row() || beneficiary.value(0)!="active")
             throw std::invalid_argument("Contract requires an active beneficiary");
+        beneficiary.close();
 
         Stmt next(db,"SELECT COALESCE(MAX(id),0)+1 FROM contracts");
         next.row();
         const auto nextId=next.number(0);
+        next.close();
         const auto number=numbered("C",nextId);
         const auto nominal=financed.dinars()/request.installmentCount;
         Stmt insert(db,
