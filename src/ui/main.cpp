@@ -1,10 +1,16 @@
 #include "application/master_data_service.h"
+#include "application/payment_service.h"
+#include "domain/shortfall_treatment.h"
 #include "storage/database.h"
 
 #include <QAbstractItemView>
 #include <QApplication>
 #include <QDate>
 #include <QDateEdit>
+#include <QComboBox>
+#include <QRadioButton>
+#include <QGroupBox>
+#include <QDateTime>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -25,6 +31,9 @@
 #include <QWidget>
 
 #include <cstdint>
+#include <algorithm>
+#include <optional>
+#include <string>
 #include <stdexcept>
 
 namespace {
@@ -64,10 +73,12 @@ public:
         auto* addBeneficiaryButton = new QPushButton(QStringLiteral("إضافة مستفيد"));
         archiveButton_ = new QPushButton(QStringLiteral("أرشفة المستفيد"));
         auto* addContractButton = new QPushButton(QStringLiteral("إنشاء عقد"));
+        auto* postPaymentButton = new QPushButton(QStringLiteral("تسجيل دفعة للقسط المحدد"));
         beneficiaryActions->addWidget(addBeneficiaryButton);
         beneficiaryActions->addWidget(archiveButton_);
         beneficiaryActions->addStretch();
         beneficiaryActions->addWidget(addContractButton);
+        beneficiaryActions->addWidget(postPaymentButton);
         root->addLayout(beneficiaryActions);
 
         auto* beneficiaryTitle = new QLabel(QStringLiteral("المستفيدون"));
@@ -96,6 +107,7 @@ public:
         connect(addBeneficiaryButton, &QPushButton::clicked, this, [this] { addBeneficiary(); });
         connect(archiveButton_, &QPushButton::clicked, this, [this] { archiveBeneficiary(); });
         connect(addContractButton, &QPushButton::clicked, this, [this] { addContract(); });
+        connect(postPaymentButton, &QPushButton::clicked, this, [this] { postInstallmentPayment(); });
         connect(beneficiariesTable_, &QTableWidget::itemSelectionChanged, this, [this] { refreshContracts(); });
         connect(contractsTable_, &QTableWidget::itemSelectionChanged, this, [this] { refreshInstallments(); });
         refreshBeneficiaries();
@@ -284,6 +296,109 @@ private:
             QMessageBox::information(this, QStringLiteral("تم إنشاء العقد"),
                 QStringLiteral("رقم العقد: ") + QString::fromStdString(record.contractNumber));
         } catch (const std::exception& error) { showError(QStringLiteral("تعذر إنشاء العقد"), error); }
+    }
+
+    void postInstallmentPayment() {
+        const auto installmentId = selectedId(installmentsTable_);
+        const auto contractId = selectedId(contractsTable_);
+        if (installmentId <= 0 || contractId <= 0) {
+            QMessageBox::information(this, QStringLiteral("اختر قسطاً"), QStringLiteral("حدد عقداً ثم اختر القسط المراد تحصيله."));
+            return;
+        }
+        try {
+            const auto installments = contracts_.listInstallments(contractId);
+            const auto selected = std::find_if(installments.begin(), installments.end(),
+                [installmentId](const taqsit::InstallmentListItem& item) { return item.id == installmentId; });
+            if (selected == installments.end()) throw std::runtime_error("Selected installment was not found");
+            const auto outstanding = selected->scheduledAmount.dinars() - selected->paidAmount.dinars();
+            if (outstanding <= 0) throw std::invalid_argument("لا يوجد رصيد مستحق على هذا القسط.");
+
+            QDialog dialog(this);
+            dialog.setWindowTitle(QStringLiteral("تسجيل دفعة"));
+            dialog.setLayoutDirection(Qt::RightToLeft);
+            auto* form = new QFormLayout(&dialog);
+            auto* amount = new QLineEdit(QString::number(static_cast<qlonglong>(outstanding)), &dialog);
+            auto* receipt = new QLineEdit(QStringLiteral("RC-%1").arg(QDateTime::currentDateTime().toString("yyyyMMddHHmmss")), &dialog);
+            auto* paidAt = new QDateEdit(QDate::currentDate(), &dialog);
+            paidAt->setCalendarPopup(true);
+            paidAt->setDisplayFormat(QStringLiteral("yyyy-MM-dd"));
+            auto* method = new QComboBox(&dialog);
+            method->addItem(QStringLiteral("نقداً"), QStringLiteral("cash"));
+            method->addItem(QStringLiteral("تحويل"), QStringLiteral("transfer"));
+            method->addItem(QStringLiteral("شيك"), QStringLiteral("cheque"));
+            form->addRow(QStringLiteral("المبلغ المدفوع (دج)"), amount);
+            form->addRow(QStringLiteral("رقم الوصل"), receipt);
+            form->addRow(QStringLiteral("تاريخ الدفع"), paidAt);
+            form->addRow(QStringLiteral("طريقة الدفع"), method);
+
+            auto* group = new QGroupBox(QStringLiteral("معالجة النقص في القسط"), &dialog);
+            auto* choices = new QVBoxLayout(group);
+            auto* transfer = new QRadioButton(QStringLiteral("إضافة النقص إلى قسط آخر أختاره"), group);
+            auto* defer = new QRadioButton(QStringLiteral("تأجيل النقص كدين مستقل قابل للتسديد لاحقاً"), group);
+            auto* arrears = new QRadioButton(QStringLiteral("إبقاء النقص كمتأخرات دون ربطه بقسط آخر"), group);
+            auto* target = new QComboBox(group);
+            target->addItem(QStringLiteral("اختر القسط المستهدف..."), QVariant());
+            for (const auto& item : installments) {
+                if (item.id == installmentId) continue;
+                target->addItem(QStringLiteral("القسط %1 — %2 — %3").arg(item.sequenceNumber)
+                    .arg(QString::fromStdString(item.dueDate)).arg(moneyText(item.scheduledAmount)),
+                    QVariant::fromValue<qlonglong>(item.id));
+            }
+            choices->addWidget(transfer);
+            choices->addWidget(target);
+            choices->addWidget(defer);
+            choices->addWidget(arrears);
+            form->addRow(group);
+            group->hide();
+            target->setEnabled(false);
+            const auto updateGroup = [amount, group, target, transfer, outstanding] {
+                bool ok = false;
+                const auto paid = amount->text().trimmed().toLongLong(&ok);
+                const bool partial = ok && paid > 0 && paid < outstanding;
+                group->setVisible(partial);
+                target->setEnabled(partial && transfer->isChecked());
+            };
+            connect(amount, &QLineEdit::textChanged, &dialog, updateGroup);
+            connect(transfer, &QRadioButton::toggled, &dialog, [target](bool checked) { target->setEnabled(checked); });
+            connect(defer, &QRadioButton::toggled, &dialog, [target](bool checked) { if (checked) target->setEnabled(false); });
+            connect(arrears, &QRadioButton::toggled, &dialog, [target](bool checked) { if (checked) target->setEnabled(false); });
+
+            auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+            form->addRow(buttons);
+            connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+            connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+            if (dialog.exec() != QDialog::Accepted) return;
+
+            const auto paid = readAmount(amount, QStringLiteral("المبلغ المدفوع"));
+            if (paid <= 0 || receipt->text().trimmed().isEmpty()) throw std::invalid_argument("المبلغ ورقم الوصل مطلوبان.");
+            std::optional<taqsit::ShortfallTreatment> treatment;
+            std::optional<std::int64_t> targetId;
+            if (paid < outstanding) {
+                if (transfer->isChecked()) {
+                    if (!target->currentData().isValid()) throw std::invalid_argument("اختر القسط الذي سيضاف إليه النقص.");
+                    treatment = taqsit::ShortfallTreatment::TransferToInstallment;
+                    targetId = target->currentData().toLongLong();
+                } else if (defer->isChecked()) {
+                    treatment = taqsit::ShortfallTreatment::DeferAsSeparateDebt;
+                } else if (arrears->isChecked()) {
+                    treatment = taqsit::ShortfallTreatment::KeepAsArrears;
+                } else {
+                    throw std::invalid_argument("اختر إحدى طرق معالجة النقص الثلاث.");
+                }
+            }
+            taqsit::PaymentService payments(database_);
+            const auto result = payments.postInstallmentPayment({
+                installmentId, receipt->text().trimmed().toStdString(),
+                paidAt->date().toString(Qt::ISODate).toStdString(), taqsit::Money(paid),
+                method->currentData().toString().toStdString(), std::string(), treatment, targetId
+            });
+            refreshContracts();
+            refreshInstallments();
+            QMessageBox::information(this, QStringLiteral("تم التحصيل"),
+                QStringLiteral("تم تسجيل الدفعة. رقم العملية: %1").arg(static_cast<qlonglong>(result.paymentId)));
+        } catch (const std::exception& error) {
+            showError(QStringLiteral("تعذر تسجيل الدفعة"), error);
+        }
     }
 
     void showError(const QString& title, const std::exception& error) {
