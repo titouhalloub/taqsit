@@ -150,6 +150,15 @@ int main() {
     auto postedDebt = paymentService.postInstallmentPayment(debtRequest);
     assert(postedDebt.shortfall == Money(4000));
     assert(paymentDb.scalarInt("SELECT COUNT(*) FROM deferred_debts WHERE source_shortfall_event_id=(SELECT id FROM shortfall_events WHERE source_payment_id=(SELECT id FROM payments WHERE receipt_number='R-101'));") == 1);
+    const auto deferredDebtId = paymentDb.scalarInt("SELECT id FROM deferred_debts LIMIT 1;");
+    auto partialDebtSettlement = paymentService.postObligationSettlement(ObligationKind::DeferredDebt,
+        ObligationSettlementRequest{deferredDebtId,"R-105","2027-03-02",Money(1500),"cash","partial debt settlement"});
+    assert(partialDebtSettlement.outstandingAfter == Money(2500));
+    auto finalDebtSettlement = paymentService.postObligationSettlement(ObligationKind::DeferredDebt,
+        ObligationSettlementRequest{deferredDebtId,"R-106","2027-03-03",Money(2500),"cash","final debt settlement"});
+    assert(finalDebtSettlement.outstandingAfter == Money(0));
+    assert(paymentDb.scalarInt("SELECT COUNT(*) FROM deferred_debts WHERE id=" + std::to_string(deferredDebtId) + " AND status='settled';") == 1);
+
     paymentDb.execute("INSERT INTO installments(id,contract_id,sequence_number,due_date,scheduled_amount_dzd) VALUES(4,1,4,'2027-04-01',5000);");
     InstallmentPaymentRequest fullRequest{4,"R-102","2027-04-01",Money(5000),"cash","",std::nullopt,std::nullopt};
     auto postedFull = paymentService.postInstallmentPayment(fullRequest);
