@@ -3,6 +3,7 @@
 #include "domain/money.h"
 #include "domain/shortfall_treatment.h"
 #include "application/payment_service.h"
+#include "application/master_data_service.h"
 #include "storage/database.h"
 
 #include <cassert>
@@ -184,6 +185,33 @@ int main() {
         InstallmentPaymentRequest missingChoice{5,"R-104","2027-05-02",Money(1000),"cash","",std::nullopt,std::nullopt};
         (void)paymentService.postInstallmentPayment(missingChoice);
     } catch (const std::invalid_argument&) { rejected = true; }
+    assert(rejected);
+
+    // Beneficiary limit, archival, contract creation, and schedule persistence.
+    Database masterDb(":memory:");
+    masterDb.migrate();
+    BeneficiaryService beneficiaries(masterDb);
+    beneficiaries.setActiveLimit(1);
+    const auto firstBeneficiary = beneficiaries.create(NewBeneficiary{"Customer One","555","Address","2027-01-01"});
+    assert(firstBeneficiary.beneficiaryNumber == "B-000001");
+    rejected = false;
+    try { (void)beneficiaries.create(NewBeneficiary{"Customer Two","","","2027-01-02"}); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    assert(rejected);
+    ContractService contracts(masterDb);
+    const auto contract = contracts.create(NewContract{firstBeneficiary.id,"Refrigerator",Money(10001),Money(1),3,Date{2027,1,31}});
+    assert(contract.financedBalance == Money(10000));
+    assert(masterDb.scalarInt("SELECT COUNT(*) FROM installments WHERE contract_id=1;") == 3);
+    assert(masterDb.scalarInt("SELECT SUM(scheduled_amount_dzd) FROM installments WHERE contract_id=1;") == 10000);
+    assert(masterDb.scalarInt("SELECT scheduled_amount_dzd FROM installments WHERE contract_id=1 AND sequence_number=1;") == 3334);
+    assert(masterDb.scalarInt("SELECT COUNT(*) FROM installments WHERE contract_id=1 AND due_date IN ('2027-02-28','2027-03-31');") == 2);
+    beneficiaries.close(firstBeneficiary.id,"Customer account closed by operator");
+    assert(masterDb.scalarInt("SELECT COUNT(*) FROM contracts WHERE beneficiary_id=1;") == 1);
+    const auto secondBeneficiary = beneficiaries.create(NewBeneficiary{"Customer Two","","","2027-01-02"});
+    assert(secondBeneficiary.beneficiaryNumber == "B-000002");
+    rejected = false;
+    try { (void)contracts.create(NewContract{secondBeneficiary.id,"Invalid",Money(100),Money(101),2,Date{2027,1,1}}); }
+    catch (const std::invalid_argument&) { rejected = true; }
     assert(rejected);
 
     std::cout << "All Taqsit domain tests passed.\n";
