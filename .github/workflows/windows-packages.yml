@@ -81,25 +81,48 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $dist = Join-Path $env:GITHUB_WORKSPACE "dist"
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
 
-          # Qt 5.15's MinGW windeployqt can fail to discover the Windows
-          # platform plugin even when the plugin is present. Deploy the Qt
-          # libraries/runtime without plugin auto-discovery, then copy the
-          # exact platform plugin for this Qt architecture explicitly.
-          windeployqt --release --no-translations --compiler-runtime --no-plugins --dir dist build/taqsit_desktop.exe
-          if ($LASTEXITCODE -ne 0) { throw "windeployqt failed with exit code $LASTEXITCODE." }
+          # Deploy the runtime deterministically. windeployqt exits with
+          # "Unable to find the platform plugin" on the hosted MinGW image,
+          # so do not make packaging depend on its plugin discovery.
+          $qtBin = Join-Path $env:QT_ROOT_DIR "bin"
+          $qtLibraries = Get-ChildItem -Path $qtBin -Filter "Qt5*.dll" -File
+          if (-not $qtLibraries) { throw "No Qt5 runtime DLLs found in $qtBin" }
+          foreach ($dll in $qtLibraries) {
+            Copy-Item $dll.FullName $dist -Force
+          }
 
           $platformSource = Join-Path $env:QT_ROOT_DIR "plugins/platforms/qwindows.dll"
           if (-not (Test-Path $platformSource)) {
-            throw "Qt Windows platform plugin was not found: $platformSource"
+            throw "Qt Windows platform plugin missing at $platformSource. Installed plugin files: $((Get-ChildItem (Join-Path $env:QT_ROOT_DIR 'plugins') -Recurse -ErrorAction SilentlyContinue | Select-Object -First 30 -ExpandProperty FullName) -join '; ')"
           }
-          $platformDir = Join-Path $env:GITHUB_WORKSPACE "dist/platforms"
+          $platformDir = Join-Path $dist "platforms"
           New-Item -ItemType Directory -Force -Path $platformDir | Out-Null
           Copy-Item $platformSource (Join-Path $platformDir "qwindows.dll") -Force
 
-          Copy-Item README.md dist/README.md
-          Copy-Item docs/accounting-rules.md dist/accounting-rules.md
+          # Include optional image-format plugins when installed.
+          $imageFormats = Join-Path $env:QT_ROOT_DIR "plugins/imageformats"
+          if (Test-Path $imageFormats) {
+            Copy-Item $imageFormats (Join-Path $dist "imageformats") -Recurse -Force
+          }
+
+          # Bundle the MinGW runtime used to link this architecture.
+          $compiler = (Get-Command g++.exe -ErrorAction Stop).Source
+          $mingwBin = Split-Path $compiler -Parent
+          foreach ($pattern in @("libgcc_s_*.dll", "libstdc++-6.dll", "libwinpthread-1.dll")) {
+            Get-ChildItem -Path $mingwBin -Filter $pattern -File -ErrorAction SilentlyContinue |
+              ForEach-Object { Copy-Item $_.FullName $dist -Force }
+          }
+
+          @"
+          [Paths]
+          Plugins=.
+          "@ | Set-Content -Path (Join-Path $dist "qt.conf") -Encoding ASCII
+
+          Copy-Item README.md (Join-Path $dist "README.md")
+          Copy-Item docs/accounting-rules.md (Join-Path $dist "accounting-rules.md")
 
       - name: Package
         shell: pwsh
