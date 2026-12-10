@@ -1,0 +1,177 @@
+#include "application/master_data_service.h"
+
+#include "domain/installment_schedule.h"
+
+#include <sqlite3.h>
+#include <iomanip>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+
+namespace taqsit {
+namespace {
+
+class Stmt {
+public:
+    Stmt(sqlite3* db, const std::string& sql) : db_(db) {
+        if (sqlite3_prepare_v2(db_, sql.c_str(), -1, &stmt_, nullptr) != SQLITE_OK) fail("prepare");
+    }
+    ~Stmt() { if (stmt_) sqlite3_finalize(stmt_); }
+    void integer(int i, std::int64_t v) { if (sqlite3_bind_int64(stmt_, i, v) != SQLITE_OK) fail("bind"); }
+    void text(int i, const std::string& v) { if (sqlite3_bind_text(stmt_, i, v.c_str(), -1, SQLITE_TRANSIENT) != SQLITE_OK) fail("bind"); }
+    bool row() {
+        const int rc=sqlite3_step(stmt_);
+        if(rc==SQLITE_ROW) return true;
+        if(rc==SQLITE_DONE) return false;
+        fail("step");
+        return false;
+    }
+    void done() { if(sqlite3_step(stmt_)!=SQLITE_DONE) fail("write"); }
+    std::int64_t number(int i) const { return sqlite3_column_int64(stmt_,i); }
+    std::string value(int i) const {
+        const auto* p=sqlite3_column_text(stmt_,i);
+        return p ? reinterpret_cast<const char*>(p) : "";
+    }
+private:
+    [[noreturn]] void fail(const char* action) const {
+        throw std::runtime_error(std::string("SQLite ") + action + " failed: " + sqlite3_errmsg(db_));
+    }
+    sqlite3* db_;
+    sqlite3_stmt* stmt_=nullptr;
+};
+
+std::string numbered(const char* prefix, std::int64_t value) {
+    std::ostringstream out;
+    out << prefix << '-' << std::setw(6) << std::setfill('0') << value;
+    return out.str();
+}
+
+std::string dateString(Date d) {
+    std::ostringstream out;
+    out << std::setw(4) << std::setfill('0') << d.year << '-'
+        << std::setw(2) << d.month << '-' << std::setw(2) << d.day;
+    return out.str();
+}
+
+void audit(sqlite3* db, const char* type, std::int64_t id, const char* action,
+           const std::string& after, const std::string& reason) {
+    Stmt s(db,"INSERT INTO audit_log(entity_type,entity_id,action,after_json,reason) VALUES(?,?,?,?,?)");
+    s.text(1,type); s.integer(2,id); s.text(3,action); s.text(4,after); s.text(5,reason); s.done();
+}
+
+} // namespace
+
+BeneficiaryRecord BeneficiaryService::create(const NewBeneficiary& request) {
+    if (request.fullName.empty()) throw std::invalid_argument("Beneficiary name is required");
+    if (request.registeredAt.empty()) throw std::invalid_argument("Registration date is required");
+    sqlite3* db=database_.handle();
+    database_.execute("BEGIN IMMEDIATE;");
+    try {
+        std::int64_t limit=1000;
+        Stmt setting(db,"SELECT value FROM settings WHERE key='active_beneficiary_limit'");
+        if(setting.row()) {
+            try { limit=std::stoll(setting.value(0)); }
+            catch (...) { throw std::runtime_error("Active beneficiary limit setting is invalid"); }
+        }
+        Stmt count(db,"SELECT COUNT(*) FROM beneficiaries WHERE status='active'");
+        count.row();
+        if(count.number(0)>=limit) throw std::invalid_argument("Active beneficiary limit has been reached");
+
+        Stmt next(db,"SELECT COALESCE(MAX(id),0)+1 FROM beneficiaries");
+        next.row();
+        const auto id=next.number(0);
+        const auto number=numbered("B",id);
+        Stmt insert(db,"INSERT INTO beneficiaries(id,beneficiary_number,full_name,phone,address,registered_at) VALUES(?,?,?,?,?,?)");
+        insert.integer(1,id); insert.text(2,number); insert.text(3,request.fullName);
+        insert.text(4,request.phone); insert.text(5,request.address); insert.text(6,request.registeredAt);
+        insert.done();
+        audit(db,"beneficiary",id,"created",
+            std::string("{\"beneficiary_number\":\"")+number+"\",\"full_name\":\""+request.fullName+"\"}","Beneficiary created");
+        database_.execute("COMMIT;");
+        return BeneficiaryRecord{id,number};
+    } catch (...) {
+        try { database_.execute("ROLLBACK;"); } catch (...) {}
+        throw;
+    }
+}
+
+void BeneficiaryService::close(std::int64_t beneficiaryId, const std::string& reason) {
+    if(beneficiaryId<=0) throw std::invalid_argument("Beneficiary ID must be positive");
+    if(reason.empty()) throw std::invalid_argument("A reason is required to close a beneficiary");
+    sqlite3* db=database_.handle();
+    database_.execute("BEGIN IMMEDIATE;");
+    try {
+        Stmt update(db,"UPDATE beneficiaries SET status='closed',updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='active'");
+        update.integer(1,beneficiaryId); update.done();
+        if(sqlite3_changes(db)!=1) throw std::invalid_argument("Active beneficiary does not exist");
+        audit(db,"beneficiary",beneficiaryId,"closed","{\"status\":\"closed\"}",reason);
+        database_.execute("COMMIT;");
+    } catch (...) {
+        try { database_.execute("ROLLBACK;"); } catch (...) {}
+        throw;
+    }
+}
+
+void BeneficiaryService::setActiveLimit(std::int64_t limit) {
+    if(limit<=0) throw std::invalid_argument("Active beneficiary limit must be positive");
+    sqlite3* db=database_.handle();
+    database_.execute("BEGIN IMMEDIATE;");
+    try {
+        Stmt s(db,"INSERT INTO settings(key,value,updated_at) VALUES('active_beneficiary_limit',?,CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP");
+        s.text(1,std::to_string(limit)); s.done();
+        audit(db,"setting",1,"active_beneficiary_limit_changed",
+            std::string("{\"value\":")+std::to_string(limit)+"}","Active beneficiary limit changed");
+        database_.execute("COMMIT;");
+    } catch (...) {
+        try { database_.execute("ROLLBACK;"); } catch (...) {}
+        throw;
+    }
+}
+
+ContractRecord ContractService::create(const NewContract& request) {
+    if(request.beneficiaryId<=0) throw std::invalid_argument("Beneficiary ID must be positive");
+    if(request.itemDescription.empty()) throw std::invalid_argument("Item description is required");
+    if(request.totalPrice.dinars()<0 || request.downPayment.dinars()<0 ||
+       request.downPayment>request.totalPrice) throw std::invalid_argument("Contract price or down payment is invalid");
+    if(request.installmentCount<=0) throw std::invalid_argument("Installment count must be positive");
+    if(!request.firstDueDate.isValid()) throw std::invalid_argument("First due date is invalid");
+
+    const Money financed=request.totalPrice-request.downPayment;
+    const auto schedule=buildInstallmentSchedule(financed,request.installmentCount,request.firstDueDate);
+    sqlite3* db=database_.handle();
+    database_.execute("BEGIN IMMEDIATE;");
+    try {
+        Stmt beneficiary(db,"SELECT status FROM beneficiaries WHERE id=?");
+        beneficiary.integer(1,request.beneficiaryId);
+        if(!beneficiary.row() || beneficiary.value(0)!="active")
+            throw std::invalid_argument("Contract requires an active beneficiary");
+
+        Stmt next(db,"SELECT COALESCE(MAX(id),0)+1 FROM contracts");
+        next.row();
+        const auto nextId=next.number(0);
+        const auto number=numbered("C",nextId);
+        const auto nominal=financed.dinars()/request.installmentCount;
+        Stmt insert(db,
+            "INSERT INTO contracts(id,contract_number,beneficiary_id,item_description,total_price_dzd,down_payment_dzd,financed_balance_dzd,installment_count,installment_amount_dzd,first_due_date) VALUES(?,?,?,?,?,?,?,?,?,?)");
+        insert.integer(1,nextId); insert.text(2,number); insert.integer(3,request.beneficiaryId);
+        insert.text(4,request.itemDescription); insert.integer(5,request.totalPrice.dinars());
+        insert.integer(6,request.downPayment.dinars()); insert.integer(7,financed.dinars());
+        insert.integer(8,request.installmentCount); insert.integer(9,nominal);
+        insert.text(10,dateString(request.firstDueDate)); insert.done();
+        for(const auto& item:schedule) {
+            Stmt installment(db,"INSERT INTO installments(contract_id,sequence_number,due_date,scheduled_amount_dzd) VALUES(?,?,?,?)");
+            installment.integer(1,nextId); installment.integer(2,item.sequenceNumber);
+            installment.text(3,dateString(item.dueDate)); installment.integer(4,item.scheduledAmount.dinars());
+            installment.done();
+        }
+        audit(db,"contract",nextId,"created",
+            std::string("{\"contract_number\":\"")+number+"\",\"financed_balance_dzd\":"+std::to_string(financed.dinars())+"}","Contract created");
+        database_.execute("COMMIT;");
+        return ContractRecord{nextId,number,financed,request.installmentCount};
+    } catch (...) {
+        try { database_.execute("ROLLBACK;"); } catch (...) {}
+        throw;
+    }
+}
+
+} // namespace taqsit
