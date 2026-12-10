@@ -1,78 +1,182 @@
 #include "application/master_data_service.h"
 #include "storage/database.h"
 
-#include <QApplication>
 #include <QAbstractItemView>
+#include <QApplication>
 #include <QDate>
+#include <QDateEdit>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFormLayout>
 #include <QHeaderView>
 #include <QHBoxLayout>
+#include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QSpinBox>
 #include <QStandardPaths>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QVBoxLayout>
 #include <QWidget>
 
-#include <memory>
+#include <cstdint>
 #include <stdexcept>
 
 namespace {
 
+QString moneyText(taqsit::Money value) {
+    return QString::number(static_cast<qlonglong>(value.dinars())) + QStringLiteral(" دج");
+}
+
+std::int64_t readAmount(const QLineEdit* field, const QString& label) {
+    bool ok = false;
+    const auto value = field->text().trimmed().toLongLong(&ok);
+    if (!ok || value < 0) throw std::invalid_argument((label + QStringLiteral(": أدخل مبلغاً صحيحاً غير سالب.")).toStdString());
+    return static_cast<std::int64_t>(value);
+}
+
 class MainWindow final : public QWidget {
 public:
     explicit MainWindow(taqsit::Database& database)
-        : database_(database), beneficiaries_(database) {
-        setWindowTitle(QStringLiteral("تقسيط — إدارة المستفيدين"));
-        resize(920, 620);
+        : beneficiaries_(database), contracts_(database) {
+        setWindowTitle(QStringLiteral("تقسيط — إدارة المستفيدين والعقود"));
+        resize(1180, 760);
         setLayoutDirection(Qt::RightToLeft);
 
         auto* root = new QVBoxLayout(this);
-        auto* actions = new QHBoxLayout;
-        auto* addButton = new QPushButton(QStringLiteral("إضافة مستفيد"));
-        actions->addStretch();
-        actions->addWidget(addButton);
-        root->addLayout(actions);
+        auto* beneficiaryActions = new QHBoxLayout;
+        auto* addBeneficiaryButton = new QPushButton(QStringLiteral("إضافة مستفيد"));
+        archiveButton_ = new QPushButton(QStringLiteral("أرشفة المستفيد"));
+        auto* addContractButton = new QPushButton(QStringLiteral("إنشاء عقد"));
+        beneficiaryActions->addWidget(addBeneficiaryButton);
+        beneficiaryActions->addWidget(archiveButton_);
+        beneficiaryActions->addStretch();
+        beneficiaryActions->addWidget(addContractButton);
+        root->addLayout(beneficiaryActions);
 
-        table_ = new QTableWidget(this);
-        table_->setColumnCount(5);
-        table_->setHorizontalHeaderLabels({
-            QStringLiteral("الرقم"), QStringLiteral("الاسم"),
-            QStringLiteral("الهاتف"), QStringLiteral("العنوان"),
-            QStringLiteral("الحالة")
-        });
-        table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
-        table_->setSelectionBehavior(QAbstractItemView::SelectRows);
-        table_->setSelectionMode(QAbstractItemView::SingleSelection);
-        table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
-        table_->verticalHeader()->setVisible(false);
-        root->addWidget(table_);
+        auto* beneficiaryTitle = new QLabel(QStringLiteral("المستفيدون"));
+        root->addWidget(beneficiaryTitle);
+        beneficiariesTable_ = makeTable(
+            {QStringLiteral("الرقم"), QStringLiteral("الاسم"), QStringLiteral("الهاتف"),
+             QStringLiteral("العنوان"), QStringLiteral("الحالة")});
+        beneficiariesTable_->setMaximumHeight(245);
+        root->addWidget(beneficiariesTable_);
 
-        connect(addButton, &QPushButton::clicked, this, [this] { addBeneficiary(); });
-        refresh();
+        auto* contractTitle = new QLabel(QStringLiteral("عقود المستفيد المحدد"));
+        root->addWidget(contractTitle);
+        contractsTable_ = makeTable(
+            {QStringLiteral("رقم العقد"), QStringLiteral("السلعة / الخدمة"),
+             QStringLiteral("السعر"), QStringLiteral("التسبيق"),
+             QStringLiteral("الممول"), QStringLiteral("عدد الأقساط"), QStringLiteral("الحالة")});
+        contractsTable_->setMaximumHeight(210);
+        root->addWidget(contractsTable_);
+
+        root->addWidget(new QLabel(QStringLiteral("جدول أقساط العقد المحدد")));
+        installmentsTable_ = makeTable(
+            {QStringLiteral("القسط"), QStringLiteral("تاريخ الاستحقاق"),
+             QStringLiteral("المبلغ"), QStringLiteral("المدفوع"), QStringLiteral("الحالة")});
+        root->addWidget(installmentsTable_);
+
+        connect(addBeneficiaryButton, &QPushButton::clicked, this, [this] { addBeneficiary(); });
+        connect(archiveButton_, &QPushButton::clicked, this, [this] { archiveBeneficiary(); });
+        connect(addContractButton, &QPushButton::clicked, this, [this] { addContract(); });
+        connect(beneficiariesTable_, &QTableWidget::itemSelectionChanged, this, [this] { refreshContracts(); });
+        connect(contractsTable_, &QTableWidget::itemSelectionChanged, this, [this] { refreshInstallments(); });
+        refreshBeneficiaries();
     }
 
 private:
-    void refresh() {
+    QTableWidget* makeTable(const QStringList& headers) {
+        auto* table = new QTableWidget(this);
+        table->setColumnCount(headers.size());
+        table->setHorizontalHeaderLabels(headers);
+        table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        table->setSelectionBehavior(QAbstractItemView::SelectRows);
+        table->setSelectionMode(QAbstractItemView::SingleSelection);
+        table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+        table->verticalHeader()->setVisible(false);
+        return table;
+    }
+
+    std::int64_t selectedId(QTableWidget* table) const {
+        const int row = table->currentRow();
+        if (row < 0) return 0;
+        const auto* item = table->item(row, 0);
+        return item ? item->data(Qt::UserRole).toLongLong() : 0;
+    }
+
+    void refreshBeneficiaries() {
         try {
             const auto rows = beneficiaries_.list();
-            table_->setRowCount(static_cast<int>(rows.size()));
+            beneficiariesTable_->setRowCount(static_cast<int>(rows.size()));
             for (int row = 0; row < static_cast<int>(rows.size()); ++row) {
                 const auto& item = rows[static_cast<std::size_t>(row)];
-                table_->setItem(row, 0, new QTableWidgetItem(QString::fromStdString(item.beneficiaryNumber)));
-                table_->setItem(row, 1, new QTableWidgetItem(QString::fromStdString(item.fullName)));
-                table_->setItem(row, 2, new QTableWidgetItem(QString::fromStdString(item.phone)));
-                table_->setItem(row, 3, new QTableWidgetItem(QString::fromStdString(item.address)));
-                table_->setItem(row, 4, new QTableWidgetItem(
+                auto* number = new QTableWidgetItem(QString::fromStdString(item.beneficiaryNumber));
+                number->setData(Qt::UserRole, static_cast<qlonglong>(item.id));
+                beneficiariesTable_->setItem(row, 0, number);
+                beneficiariesTable_->setItem(row, 1, new QTableWidgetItem(QString::fromStdString(item.fullName)));
+                beneficiariesTable_->setItem(row, 2, new QTableWidgetItem(QString::fromStdString(item.phone)));
+                beneficiariesTable_->setItem(row, 3, new QTableWidgetItem(QString::fromStdString(item.address)));
+                beneficiariesTable_->setItem(row, 4, new QTableWidgetItem(
                     item.status == "active" ? QStringLiteral("نشط") : QStringLiteral("مؤرشف")));
             }
+            archiveButton_->setEnabled(false);
+            contractsTable_->setRowCount(0);
+            installmentsTable_->setRowCount(0);
         } catch (const std::exception& error) {
-            QMessageBox::critical(this, QStringLiteral("خطأ"), QString::fromUtf8(error.what()));
+            showError(QStringLiteral("تعذر تحميل المستفيدين"), error);
+        }
+    }
+
+    void refreshContracts() {
+        const auto beneficiaryId = selectedId(beneficiariesTable_);
+        archiveButton_->setEnabled(beneficiaryId > 0 &&
+            beneficiariesTable_->item(beneficiariesTable_->currentRow(), 4)->text() == QStringLiteral("نشط"));
+        contractsTable_->setRowCount(0);
+        installmentsTable_->setRowCount(0);
+        if (beneficiaryId <= 0) return;
+        try {
+            const auto rows = contracts_.listForBeneficiary(beneficiaryId);
+            contractsTable_->setRowCount(static_cast<int>(rows.size()));
+            for (int row = 0; row < static_cast<int>(rows.size()); ++row) {
+                const auto& item = rows[static_cast<std::size_t>(row)];
+                auto* number = new QTableWidgetItem(QString::fromStdString(item.contractNumber));
+                number->setData(Qt::UserRole, static_cast<qlonglong>(item.id));
+                contractsTable_->setItem(row, 0, number);
+                contractsTable_->setItem(row, 1, new QTableWidgetItem(QString::fromStdString(item.itemDescription)));
+                contractsTable_->setItem(row, 2, new QTableWidgetItem(moneyText(item.totalPrice)));
+                contractsTable_->setItem(row, 3, new QTableWidgetItem(moneyText(item.downPayment)));
+                contractsTable_->setItem(row, 4, new QTableWidgetItem(moneyText(item.financedBalance)));
+                contractsTable_->setItem(row, 5, new QTableWidgetItem(QString::number(item.installmentCount)));
+                contractsTable_->setItem(row, 6, new QTableWidgetItem(QString::fromStdString(item.status)));
+            }
+        } catch (const std::exception& error) {
+            showError(QStringLiteral("تعذر تحميل العقود"), error);
+        }
+    }
+
+    void refreshInstallments() {
+        const auto contractId = selectedId(contractsTable_);
+        installmentsTable_->setRowCount(0);
+        if (contractId <= 0) return;
+        try {
+            const auto rows = contracts_.listInstallments(contractId);
+            installmentsTable_->setRowCount(static_cast<int>(rows.size()));
+            for (int row = 0; row < static_cast<int>(rows.size()); ++row) {
+                const auto& item = rows[static_cast<std::size_t>(row)];
+                auto* sequence = new QTableWidgetItem(QString::number(item.sequenceNumber));
+                sequence->setData(Qt::UserRole, static_cast<qlonglong>(item.id));
+                installmentsTable_->setItem(row, 0, sequence);
+                installmentsTable_->setItem(row, 1, QString::fromStdString(item.dueDate));
+                installmentsTable_->setItem(row, 2, moneyText(item.scheduledAmount));
+                installmentsTable_->setItem(row, 3, moneyText(item.paidAmount));
+                installmentsTable_->setItem(row, 4, QString::fromStdString(item.status));
+            }
+        } catch (const std::exception& error) {
+            showError(QStringLiteral("تعذر تحميل الأقساط"), error);
         }
     }
 
@@ -91,29 +195,93 @@ private:
         form->addRow(buttons);
         connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
         connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-
         if (dialog.exec() != QDialog::Accepted) return;
         if (name->text().trimmed().isEmpty()) {
             QMessageBox::warning(this, QStringLiteral("بيانات ناقصة"), QStringLiteral("يرجى إدخال اسم المستفيد."));
             return;
         }
-
         try {
-            beneficiaries_.create({
-                name->text().trimmed().toStdString(),
-                phone->text().trimmed().toStdString(),
-                address->text().trimmed().toStdString(),
-                QDate::currentDate().toString(Qt::ISODate).toStdString()
-            });
-            refresh();
-        } catch (const std::exception& error) {
-            QMessageBox::critical(this, QStringLiteral("تعذر الحفظ"), QString::fromUtf8(error.what()));
-        }
+            beneficiaries_.create({name->text().trimmed().toStdString(),
+                phone->text().trimmed().toStdString(), address->text().trimmed().toStdString(),
+                QDate::currentDate().toString(Qt::ISODate).toStdString()});
+            refreshBeneficiaries();
+        } catch (const std::exception& error) { showError(QStringLiteral("تعذر الحفظ"), error); }
     }
 
-    taqsit::Database& database_;
+    void archiveBeneficiary() {
+        const auto id = selectedId(beneficiariesTable_);
+        if (id <= 0) return;
+        bool accepted = false;
+        const auto reason = QInputDialog::getText(this, QStringLiteral("أرشفة المستفيد"),
+            QStringLiteral("سبب الأرشفة (إلزامي):"), QLineEdit::Normal, QString(), &accepted).trimmed();
+        if (!accepted) return;
+        if (reason.isEmpty()) {
+            QMessageBox::warning(this, QStringLiteral("سبب مطلوب"), QStringLiteral("لا يمكن الأرشفة دون تسجيل السبب."));
+            return;
+        }
+        try { beneficiaries_.close(id, reason.toStdString()); refreshBeneficiaries(); }
+        catch (const std::exception& error) { showError(QStringLiteral("تعذرت الأرشفة"), error); }
+    }
+
+    void addContract() {
+        const auto beneficiaryId = selectedId(beneficiariesTable_);
+        if (beneficiaryId <= 0) {
+            QMessageBox::information(this, QStringLiteral("اختر مستفيداً"), QStringLiteral("حدد مستفيداً نشطاً أولاً."));
+            return;
+        }
+        const int selectedRow = beneficiariesTable_->currentRow();
+        if (beneficiariesTable_->item(selectedRow, 4)->text() != QStringLiteral("نشط")) {
+            QMessageBox::warning(this, QStringLiteral("مستفيد مؤرشف"), QStringLiteral("لا يمكن إنشاء عقد لمستفيد مؤرشف."));
+            return;
+        }
+        QDialog dialog(this);
+        dialog.setWindowTitle(QStringLiteral("إنشاء عقد تقسيط"));
+        dialog.setLayoutDirection(Qt::RightToLeft);
+        auto* form = new QFormLayout(&dialog);
+        auto* description = new QLineEdit(&dialog);
+        auto* total = new QLineEdit(&dialog);
+        auto* down = new QLineEdit(QStringLiteral("0"), &dialog);
+        auto* count = new QSpinBox(&dialog);
+        count->setRange(1, 600);
+        count->setValue(12);
+        auto* firstDue = new QDateEdit(QDate::currentDate().addMonths(1), &dialog);
+        firstDue->setCalendarPopup(true);
+        firstDue->setDisplayFormat(QStringLiteral("yyyy-MM-dd"));
+        form->addRow(QStringLiteral("السلعة / الخدمة *"), description);
+        form->addRow(QStringLiteral("السعر الإجمالي (دج) *"), total);
+        form->addRow(QStringLiteral("التسبيق (دج)"), down);
+        form->addRow(QStringLiteral("عدد الأقساط الشهرية"), count);
+        form->addRow(QStringLiteral("تاريخ أول استحقاق"), firstDue);
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+        form->addRow(buttons);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        if (dialog.exec() != QDialog::Accepted) return;
+        try {
+            if (description->text().trimmed().isEmpty())
+                throw std::invalid_argument("Item description is required");
+            const auto totalAmount = readAmount(total, QStringLiteral("السعر الإجمالي"));
+            const auto downAmount = readAmount(down, QStringLiteral("التسبيق"));
+            const auto date = firstDue->date();
+            const auto record = contracts_.create({beneficiaryId, description->text().trimmed().toStdString(),
+                taqsit::Money(totalAmount), taqsit::Money(downAmount), count->value(),
+                taqsit::Date{date.year(), date.month(), date.day()}});
+            refreshContracts();
+            QMessageBox::information(this, QStringLiteral("تم إنشاء العقد"),
+                QStringLiteral("رقم العقد: ") + QString::fromStdString(record.contractNumber));
+        } catch (const std::exception& error) { showError(QStringLiteral("تعذر إنشاء العقد"), error); }
+    }
+
+    void showError(const QString& title, const std::exception& error) {
+        QMessageBox::critical(this, title, QString::fromUtf8(error.what()));
+    }
+
     taqsit::BeneficiaryService beneficiaries_;
-    QTableWidget* table_ = nullptr;
+    taqsit::ContractService contracts_;
+    QTableWidget* beneficiariesTable_ = nullptr;
+    QTableWidget* contractsTable_ = nullptr;
+    QTableWidget* installmentsTable_ = nullptr;
+    QPushButton* archiveButton_ = nullptr;
 };
 
 } // namespace
@@ -122,13 +290,11 @@ int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("Taqsit"));
     QApplication::setOrganizationName(QStringLiteral("Taqsit"));
-
     const QString dataDir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     if (!QDir().mkpath(dataDir)) {
         QMessageBox::critical(nullptr, QStringLiteral("خطأ"), QStringLiteral("تعذر إنشاء مجلد بيانات التطبيق."));
         return 1;
     }
-
     try {
         const QString dbPath = QDir(dataDir).filePath(QStringLiteral("taqsit.sqlite"));
         taqsit::Database database(dbPath.toStdString());
