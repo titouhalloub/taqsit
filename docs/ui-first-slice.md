@@ -21,6 +21,9 @@ The default core-only build remains available for environments without Qt.
 - Contract creation for the selected active beneficiary, including total price, down payment, monthly installment count, and first due date.
 - Read-only contract list and installment schedule view for the selected beneficiary/contract.
 - Read-only beneficiary table showing number, name, phone, address, and active/archived status.
+- Installment payment entry with receipt number, date, method, and an explicit choice among all three shortfall treatments for partial payments.
+- The shortfall panel appears when the entered payment is below the selected installment's outstanding balance; transfer requires choosing a different installment in the same contract.
+- Installment list amounts reflect active shortfall reclassification so a shortfall is not counted again on its source installment.
 - Validation and service errors shown to the operator.
 
 ## Compatibility gate
@@ -31,5 +34,5 @@ Finding Qt 5.15 is not proof of Windows 7 or Android compatibility. This target 
 
 1. Beneficiary details, editing rules, and audited archival.
 2. Contract creation and installment schedule view.
-3. Payment entry, with the three shortfall treatments always visible when a payment is partial.
-4. Separate debt and arrears settlement screens.
+3. Separate debt and arrears settlement screens, including partial settlement history.
+4. Payment reversal/correction workflows with mandatory reasons and audit history.
