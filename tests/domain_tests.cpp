@@ -47,6 +47,57 @@ int main() {
     catch (const std::invalid_argument&) { rejected = true; }
     assert(rejected);
 
+    // Shortfall treatment: transfer requires an explicitly selected, different installment.
+    auto transfer = buildShortfallTreatmentPlan(
+        10, 20, 30, 40, Money(3000),
+        ShortfallTreatment::TransferToInstallment, 11
+    );
+    assert(transfer.amount == Money(3000));
+    assert(transfer.targetKind == ShortfallTargetKind::Installment);
+    assert(transfer.targetInstallmentId && *transfer.targetInstallmentId == 11);
+
+    // Deferred debt and arrears each have their own exclusive target kind.
+    auto deferred = buildShortfallTreatmentPlan(
+        10, 21, 30, 40, Money(3000), ShortfallTreatment::DeferAsSeparateDebt
+    );
+    assert(deferred.targetKind == ShortfallTargetKind::DeferredDebt);
+    assert(!deferred.targetInstallmentId);
+
+    auto arrears = buildShortfallTreatmentPlan(
+        10, 22, 30, 40, Money(3000), ShortfallTreatment::KeepAsArrears
+    );
+    assert(arrears.targetKind == ShortfallTargetKind::Arrears);
+    assert(!arrears.targetInstallmentId);
+
+    // Invalid or ambiguous treatment choices are rejected.
+    rejected = false;
+    try {
+        (void)buildShortfallTreatmentPlan(10, 20, 30, 40, Money(3000),
+            ShortfallTreatment::TransferToInstallment);
+    } catch (const std::invalid_argument&) { rejected = true; }
+    assert(rejected);
+
+    rejected = false;
+    try {
+        (void)buildShortfallTreatmentPlan(10, 20, 30, 40, Money(3000),
+            ShortfallTreatment::TransferToInstallment, 10);
+    } catch (const std::invalid_argument&) { rejected = true; }
+    assert(rejected);
+
+    rejected = false;
+    try {
+        (void)buildShortfallTreatmentPlan(10, 20, 30, 40, Money(0),
+            ShortfallTreatment::KeepAsArrears);
+    } catch (const std::invalid_argument&) { rejected = true; }
+    assert(rejected);
+
+    rejected = false;
+    try {
+        (void)buildShortfallTreatmentPlan(10, 20, 30, 40, Money(3000),
+            ShortfallTreatment::KeepAsArrears, 12);
+    } catch (const std::invalid_argument&) { rejected = true; }
+    assert(rejected);
+
     std::cout << "All Taqsit domain tests passed.\n";
     return 0;
 }
