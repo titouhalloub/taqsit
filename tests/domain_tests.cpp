@@ -107,8 +107,8 @@ int main() {
     Database database(":memory:");
     database.migrate();
     database.migrate();
-    assert(database.scalarInt("PRAGMA user_version;") == 2);
-    assert(database.scalarInt("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';") == 12);
+    assert(database.scalarInt("PRAGMA user_version;") == 3);
+    assert(database.scalarInt("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';") == 13);
 
     database.execute("INSERT INTO beneficiaries(id, beneficiary_number, full_name, registered_at) VALUES (1, 'B-001', 'Test One', '2027-01-01');");
     database.execute("INSERT INTO beneficiaries(id, beneficiary_number, full_name, registered_at) VALUES (2, 'B-002', 'Test Two', '2027-01-01');");
@@ -185,6 +185,45 @@ int main() {
         InstallmentPaymentRequest missingChoice{5,"R-104","2027-05-02",Money(1000),"cash","",std::nullopt,std::nullopt};
         (void)paymentService.postInstallmentPayment(missingChoice);
     } catch (const std::invalid_argument&) { rejected = true; }
+    assert(rejected);
+
+
+    // Reversal is an append-only, reasoned accounting operation.
+    rejected = false;
+    try { paymentService.reversePayment(postedDebt.paymentId, "Correct source payment"); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    assert(rejected);
+
+    paymentService.reversePayment(finalDebtSettlement.paymentId, "Duplicate receipt correction");
+    assert(paymentDb.scalarInt("SELECT status='open' FROM deferred_debts WHERE id=" + std::to_string(deferredDebtId) + ";") == 1);
+    paymentService.reversePayment(partialDebtSettlement.paymentId, "Duplicate receipt correction");
+    paymentService.reversePayment(postedDebt.paymentId, "Original partial payment entered against wrong account");
+    assert(paymentDb.scalarInt("SELECT status='cancelled' FROM deferred_debts WHERE id=" + std::to_string(deferredDebtId) + ";") == 1);
+    assert(paymentDb.scalarInt("SELECT status='reversed' FROM shortfall_events WHERE source_payment_id=" + std::to_string(postedDebt.paymentId) + ";") == 1);
+    assert(paymentDb.scalarInt("SELECT status='unpaid' FROM installments WHERE id=3;") == 1);
+    assert(paymentDb.scalarInt("SELECT COUNT(*) FROM payment_reversals WHERE payment_id=" + std::to_string(postedDebt.paymentId) + " AND reason='Original partial payment entered against wrong account';") == 1);
+
+    paymentService.reversePayment(postedTransfer.paymentId, "Transfer was recorded on the wrong installment");
+    assert(paymentDb.scalarInt("SELECT scheduled_amount_dzd FROM installments WHERE id=2;") == 10000);
+    assert(paymentDb.scalarInt("SELECT status='unpaid' FROM installments WHERE id=1;") == 1);
+    assert(paymentDb.scalarInt("SELECT status='reversed' FROM installment_adjustments WHERE shortfall_event_id=" + std::to_string(*postedTransfer.shortfallEventId) + " AND kind='shortfall_transfer_in';") == 1);
+
+    rejected = false;
+    try { paymentService.reversePayment(postedArrears.paymentId, "Wrong treatment"); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    assert(rejected);
+    paymentService.reversePayment(finalArrearsSettlement.paymentId, "Settlement receipt voided");
+    paymentService.reversePayment(partialArrearsSettlement.paymentId, "Settlement receipt voided");
+    assert(paymentDb.scalarInt("SELECT status='open' FROM arrears WHERE id=" + std::to_string(arrearsId) + ";") == 1);
+    paymentService.reversePayment(postedArrears.paymentId, "Original partial payment corrected");
+    assert(paymentDb.scalarInt("SELECT status='cancelled' FROM arrears WHERE id=" + std::to_string(arrearsId) + ";") == 1);
+    assert(paymentDb.scalarInt("SELECT status='unpaid' FROM installments WHERE id=5;") == 1);
+
+    paymentService.reversePayment(postedFull.paymentId, "Receipt was issued in error");
+    assert(paymentDb.scalarInt("SELECT status='unpaid' FROM installments WHERE id=4;") == 1);
+    rejected = false;
+    try { paymentService.reversePayment(postedFull.paymentId, "Second reversal attempt"); }
+    catch (const std::invalid_argument&) { rejected = true; }
     assert(rejected);
 
     // Beneficiary limit, archival, contract creation, and schedule persistence.
