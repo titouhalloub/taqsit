@@ -144,6 +144,7 @@ int main() {
     assert(paymentDb.scalarInt("SELECT COUNT(*) FROM installment_adjustments WHERE shortfall_event_id=(SELECT id FROM shortfall_events WHERE source_payment_id=(SELECT id FROM payments WHERE receipt_number='R-100'));") == 2);
     assert(paymentDb.scalarInt("SELECT SUM(amount_dzd) FROM installment_adjustments WHERE installment_id=1 AND status='active';") == -3000);
     assert(paymentDb.scalarInt("SELECT SUM(amount_dzd) FROM installment_adjustments WHERE installment_id=2 AND status='active';") == 3000);
+    assert(paymentDb.scalarInt("SELECT scheduled_amount_dzd FROM installments WHERE id=2;") == 13000);
     paymentDb.execute("INSERT INTO installments(id,contract_id,sequence_number,due_date,scheduled_amount_dzd) VALUES(3,1,3,'2027-03-01',10000);");
     InstallmentPaymentRequest debtRequest{3,"R-101","2027-03-01",Money(6000),"cash","",ShortfallTreatment::DeferAsSeparateDebt,std::nullopt};
     auto postedDebt = paymentService.postInstallmentPayment(debtRequest);
