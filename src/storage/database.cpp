@@ -359,6 +359,18 @@ void validateOpenDatabase(sqlite3* db) {
     sqlite3_finalize(check);
     if (version < 1 || version > 3)
         throw std::runtime_error("Backup schema version is unsupported");
+
+    if (sqlite3_prepare_v2(db,
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN "
+        "('app_meta','settings','beneficiaries','contracts','installments','payments',"
+        "'shortfall_events','deferred_debts','arrears','payment_allocations','audit_log',"
+        "'installment_adjustments','payment_reversals');",
+        -1, &check, nullptr) != SQLITE_OK)
+        throw std::runtime_error("Backup table validation could not be prepared");
+    const int tableStep = sqlite3_step(check);
+    const auto tableCount = tableStep == SQLITE_ROW ? sqlite3_column_int(check, 0) : 0;
+    sqlite3_finalize(check);
+    if (tableCount != 13) throw std::runtime_error("Backup does not contain the complete Taqsit schema");
 }
 } // namespace
 
