@@ -220,6 +220,30 @@ InstallmentPaymentResult PaymentService::postInstallmentPayment(const Installmen
 }
 
 
+
+std::vector<ObligationListItem> PaymentService::listObligations(ObligationKind kind) const {
+    const char* table = kind == ObligationKind::DeferredDebt ? "deferred_debts" : "arrears";
+    const char* targetType = kind == ObligationKind::DeferredDebt ? "deferred_debt" : "arrears";
+    const std::string sql =
+        std::string("SELECT o.id,o.contract_id,c.contract_number,b.full_name,o.original_amount_dzd,") +
+        "COALESCE((SELECT SUM(a.amount_dzd) FROM payment_allocations a "
+        "JOIN payments p ON p.id=a.payment_id WHERE a.target_type='" + targetType +
+        "' AND a.target_id=o.id AND p.status='posted'),0),o.status "
+        "FROM " + table + " o JOIN contracts c ON c.id=o.contract_id "
+        "JOIN beneficiaries b ON b.id=o.beneficiary_id ORDER BY o.created_at DESC,o.id DESC";
+    Statement query(database_.handle(), sql.c_str());
+    std::vector<ObligationListItem> result;
+    while (query.row()) {
+        const auto original = query.integer(4);
+        const auto settled = query.integer(5);
+        result.push_back(ObligationListItem{
+            query.integer(0), query.integer(1), query.string(2), query.string(3),
+            Money(original), Money(settled), Money(original - settled), query.string(6)
+        });
+    }
+    return result;
+}
+
 ObligationSettlementResult PaymentService::postObligationSettlement(
     ObligationKind kind, const ObligationSettlementRequest& request) {
     if (request.targetId <= 0) throw std::invalid_argument("Obligation ID must be positive");
