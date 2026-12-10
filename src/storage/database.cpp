@@ -2,6 +2,8 @@
 
 #include <stdexcept>
 #include <string>
+#include <cstdio>
+#include <chrono>
 
 namespace taqsit {
 namespace {
