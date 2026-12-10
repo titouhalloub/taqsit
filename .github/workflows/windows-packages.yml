@@ -1,0 +1,62 @@
+name: Windows desktop packages
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build-windows:
+    name: Windows ${{ matrix.arch }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: win32_mingw81
+            artifact: taqsit-windows-x86
+          - arch: win64_mingw81
+            artifact: taqsit-windows-x64
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Qt 5.15.2 and MinGW 8.1
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "5.15.2"
+          host: windows
+          target: desktop
+          arch: ${{ matrix.arch }}
+          tools: "tools_mingw,8.1.0"
+
+      - name: Configure
+        shell: pwsh
+        run: cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release -DTAQSIT_BUILD_TESTS=ON -DTAQSIT_BUILD_DESKTOP_UI=ON
+
+      - name: Build
+        run: cmake --build build --parallel 2
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Collect Qt runtime
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          windeployqt --release --no-translations --compiler-runtime --dir dist build/taqsit_desktop.exe
+          Copy-Item README.md dist/README.md
+          Copy-Item docs/accounting-rules.md dist/accounting-rules.md
+
+      - name: Package
+        shell: pwsh
+        run: Compress-Archive -Path dist/* -DestinationPath "${{ matrix.artifact }}.zip" -Force
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}.zip
+          if-no-files-found: error
