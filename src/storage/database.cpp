@@ -210,6 +210,25 @@ INSERT INTO app_meta(key, value) VALUES
     ('export_format_version', '1');
 )SQL";
 
+const char* kMigration2 = R"SQL(
+CREATE TABLE installment_adjustments (
+    id INTEGER PRIMARY KEY,
+    installment_id INTEGER NOT NULL REFERENCES installments(id),
+    shortfall_event_id INTEGER NOT NULL REFERENCES shortfall_events(id),
+    amount_dzd INTEGER NOT NULL CHECK(amount_dzd <> 0),
+    kind TEXT NOT NULL CHECK(kind IN ('shortfall_reclassification','shortfall_transfer_in')),
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','reversed')),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_installment_adjustments_installment ON installment_adjustments(installment_id, status);
+CREATE INDEX idx_installment_adjustments_event ON installment_adjustments(shortfall_event_id);
+CREATE TRIGGER validate_installment_adjustment_insert BEFORE INSERT ON installment_adjustments BEGIN
+  SELECT CASE
+    WHEN NEW.kind='shortfall_reclassification' AND NOT EXISTS (SELECT 1 FROM shortfall_events e WHERE e.id=NEW.shortfall_event_id AND e.source_installment_id=NEW.installment_id AND NEW.amount_dzd=-e.shortfall_amount_dzd) THEN RAISE(ABORT, 'invalid source adjustment')
+    WHEN NEW.kind='shortfall_transfer_in' AND NOT EXISTS (SELECT 1 FROM shortfall_events e WHERE e.id=NEW.shortfall_event_id AND e.treatment='transfer_to_installment' AND e.target_installment_id=NEW.installment_id AND NEW.amount_dzd=e.shortfall_amount_dzd) THEN RAISE(ABORT, 'invalid destination adjustment')
+  END;
+END;
+)SQL";
 std::string errorMessage(sqlite3* db, const std::string& prefix) {
     return prefix + ": " + (db ? sqlite3_errmsg(db) : "SQLite unavailable");
 }
@@ -258,18 +277,30 @@ std::int64_t Database::scalarInt(const std::string& sql) const {
 }
 
 void Database::migrate() {
-    const auto version = scalarInt("PRAGMA user_version;");
-    if (version > 1) throw std::runtime_error("Database schema is newer than this Taqsit build");
-    if (version == 1) return;
-
-    execute("BEGIN IMMEDIATE;");
-    try {
-        execute(kInitialSchema);
-        execute("PRAGMA user_version = 1;");
-        execute("COMMIT;");
-    } catch (...) {
-        try { execute("ROLLBACK;"); } catch (...) {}
-        throw;
+    auto version = scalarInt("PRAGMA user_version;");
+    if (version > 2) throw std::runtime_error("Database schema is newer than this Taqsit build");
+    if (version == 0) {
+        execute("BEGIN IMMEDIATE;");
+        try {
+            execute(kInitialSchema);
+            execute("PRAGMA user_version = 1;");
+            execute("COMMIT;");
+            version = 1;
+        } catch (...) {
+            try { execute("ROLLBACK;"); } catch (...) {}
+            throw;
+        }
+    }
+    if (version < 2) {
+        execute("BEGIN IMMEDIATE;");
+        try {
+            execute(kMigration2);
+            execute("PRAGMA user_version = 2;");
+            execute("COMMIT;");
+        } catch (...) {
+            try { execute("ROLLBACK;"); } catch (...) {}
+            throw;
+        }
     }
 }
 
