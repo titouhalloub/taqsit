@@ -697,6 +697,9 @@ private:
                 method->currentData().toString().toStdString(), std::string(), treatment, targetId
             });
             refreshInstallments();
+            // A partial payment may create a deferred debt or arrears entry.
+            // Refresh the currently selected obligation view immediately.
+            refreshObligations(static_cast<taqsit::ObligationKind>(obligationKind_->currentData().toInt()));
             refreshDashboard();
             QMessageBox::information(this, QStringLiteral("تم التحصيل"),
                 QStringLiteral("تم تسجيل الدفعة. رقم العملية: %1").arg(static_cast<qlonglong>(result.paymentId)));
