@@ -109,7 +109,6 @@ InstallmentPaymentResult PaymentService::postInstallmentPayment(const Installmen
         }
 
         std::optional<std::int64_t> targetId = request.targetInstallmentId;
-        ShortfallTargetKind targetKind = ShortfallTargetKind::Installment;
         if (shortfall > 0) {
             const auto treatment = *request.shortfallTreatment;
             if (treatment == ShortfallTreatment::TransferToInstallment) {
@@ -117,13 +116,10 @@ InstallmentPaymentResult PaymentService::postInstallmentPayment(const Installmen
                     throw std::invalid_argument("Choose a different destination installment");
                 Statement target(db, "SELECT contract_id,status FROM installments WHERE id=?");
                 target.bindInt(1, *targetId);
-                if (!target.row() || target.integer(0) != contractId || target.string(1) == "cancelled")
+                if (!target.row() || target.integer(0) != contractId || target.string(1) == "cancelled" || target.string(1) == "paid")
                     throw std::invalid_argument("Destination installment must belong to the same contract and be active");
-                targetKind = ShortfallTargetKind::Installment;
             } else {
                 if (targetId) throw std::invalid_argument("Only transfer treatment accepts a destination installment");
-                targetKind = treatment == ShortfallTreatment::DeferAsSeparateDebt
-                    ? ShortfallTargetKind::DeferredDebt : ShortfallTargetKind::Arrears;
             }
         }
 
