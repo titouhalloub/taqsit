@@ -21,6 +21,22 @@ struct InstallmentPaymentRequest {
     std::optional<std::int64_t> targetInstallmentId;
 };
 
+enum class ObligationKind { DeferredDebt, Arrears };
+
+struct ObligationSettlementRequest {
+    std::int64_t targetId;
+    std::string receiptNumber;
+    std::string paidAt;
+    Money amount;
+    std::string paymentMethod = "cash";
+    std::string notes;
+};
+
+struct ObligationSettlementResult {
+    std::int64_t paymentId;
+    Money outstandingAfter;
+};
+
 struct InstallmentPaymentResult {
     std::int64_t paymentId;
     std::optional<std::int64_t> shortfallEventId;
@@ -34,6 +50,10 @@ public:
     // Posts one payment against one installment. A partial payment requires
     // exactly one shortfall treatment and is committed atomically.
     InstallmentPaymentResult postInstallmentPayment(const InstallmentPaymentRequest& request);
+
+    // Deferred debts and arrears can be settled through multiple payments.
+    ObligationSettlementResult postObligationSettlement(
+        ObligationKind kind, const ObligationSettlementRequest& request);
 
 private:
     Database& database_;
