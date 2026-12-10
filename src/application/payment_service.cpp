@@ -219,4 +219,71 @@ InstallmentPaymentResult PaymentService::postInstallmentPayment(const Installmen
     }
 }
 
+
+ObligationSettlementResult PaymentService::postObligationSettlement(
+    ObligationKind kind, const ObligationSettlementRequest& request) {
+    if (request.targetId <= 0) throw std::invalid_argument("Obligation ID must be positive");
+    if (request.receiptNumber.empty()) throw std::invalid_argument("Receipt number is required");
+    if (request.paidAt.empty()) throw std::invalid_argument("Payment date is required");
+    if (request.amount.dinars() <= 0) throw std::invalid_argument("Settlement amount must be positive");
+
+    const char* table = kind == ObligationKind::DeferredDebt ? "deferred_debts" : "arrears";
+    const char* targetType = kind == ObligationKind::DeferredDebt ? "deferred_debt" : "arrears";
+    sqlite3* db = database_.handle();
+    database_.execute("BEGIN IMMEDIATE;");
+    try {
+        const std::string query = std::string("SELECT contract_id,original_amount_dzd,status,COALESCE((SELECT SUM(a.amount_dzd) FROM payment_allocations a JOIN payments p ON p.id=a.payment_id WHERE a.target_type='") + targetType + "' AND a.target_id=" + std::to_string(request.targetId) + " AND p.status='posted'),0) FROM " + table + " WHERE id=?";
+        Statement obligation(db, query.c_str());
+        obligation.bindInt(1, request.targetId);
+        if (!obligation.row()) throw std::invalid_argument("Debt or arrears record does not exist");
+        const auto contractId = obligation.integer(0);
+        const auto original = obligation.integer(1);
+        const auto status = obligation.string(2);
+        const auto alreadySettled = obligation.integer(3);
+        const auto outstanding = original - alreadySettled;
+        obligation.close();
+        if (status != "open" || outstanding <= 0) throw std::invalid_argument("This obligation is not open");
+        if (request.amount.dinars() > outstanding) throw std::invalid_argument("Settlement exceeds outstanding obligation balance");
+
+        Statement payment(db, "INSERT INTO payments(receipt_number,contract_id,paid_at,amount_dzd,payment_method,notes) VALUES(?,?,?,?,?,?)");
+        payment.bindText(1, request.receiptNumber);
+        payment.bindInt(2, contractId);
+        payment.bindText(3, request.paidAt);
+        payment.bindInt(4, request.amount.dinars());
+        payment.bindText(5, request.paymentMethod.empty() ? "cash" : request.paymentMethod);
+        payment.bindText(6, request.notes);
+        payment.done();
+        const auto paymentId = sqlite3_last_insert_rowid(db);
+
+        Statement allocation(db, "INSERT INTO payment_allocations(payment_id,target_type,target_id,amount_dzd) VALUES(?,?,?,?)");
+        allocation.bindInt(1, paymentId);
+        allocation.bindText(2, targetType);
+        allocation.bindInt(3, request.targetId);
+        allocation.bindInt(4, request.amount.dinars());
+        allocation.done();
+
+        const auto remaining = outstanding - request.amount.dinars();
+        const std::string update = std::string("UPDATE ") + table + " SET status=? WHERE id=?";
+        Statement statusUpdate(db, update.c_str());
+        statusUpdate.bindText(1, remaining == 0 ? "settled" : "open");
+        statusUpdate.bindInt(2, request.targetId);
+        statusUpdate.done();
+
+        insertAudit(db, targetType, request.targetId, "settlement_posted",
+            std::string("{\"payment_id\":") + std::to_string(paymentId) +
+            ",\"amount_dzd\":" + std::to_string(request.amount.dinars()) +
+            ",\"outstanding_after_dzd\":" + std::to_string(remaining) + "}", "Obligation settlement");
+        insertAudit(db, "payment", paymentId, "posted",
+            std::string("{\"target_type\":\"") + targetType +
+            "\",\"target_id\":" + std::to_string(request.targetId) +
+            ",\"amount_dzd\":" + std::to_string(request.amount.dinars()) + "}", "Obligation settlement");
+
+        database_.execute("COMMIT;");
+        return ObligationSettlementResult{paymentId, Money(remaining)};
+    } catch (...) {
+        try { database_.execute("ROLLBACK;"); } catch (...) {}
+        throw;
+    }
+}
+
 } // namespace taqsit
