@@ -121,6 +121,12 @@ jobs:
           Plugins=.
           "@ | Set-Content -Path (Join-Path $dist "qt.conf") -Encoding ASCII
 
+          # windeployqt used to copy the application executable as part of deployment.
+          # The manual runtime collection must preserve that packaging step explicitly.
+          $executable = Join-Path $env:GITHUB_WORKSPACE "build/taqsit_desktop.exe"
+          if (-not (Test-Path $executable)) { throw "Desktop executable missing at $executable" }
+          Copy-Item $executable (Join-Path $dist "taqsit_desktop.exe") -Force
+
           Copy-Item README.md (Join-Path $dist "README.md")
           Copy-Item docs/accounting-rules.md (Join-Path $dist "accounting-rules.md")
 
