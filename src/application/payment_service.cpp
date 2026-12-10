@@ -88,9 +88,10 @@ InstallmentPaymentResult PaymentService::postInstallmentPayment(const Installmen
         const auto scheduled = installment.integer(2);
         const auto allocated = installment.integer(4);
         const auto adjustments = installment.integer(5);
+        const auto installmentStatus = installment.string(3);
         const auto outstanding = scheduled + adjustments - allocated;
         installment.close();
-        if (installment.string(3) == "cancelled") throw std::invalid_argument("Cannot pay a cancelled installment");
+        if (installmentStatus == "cancelled") throw std::invalid_argument("Cannot pay a cancelled installment");
         if (outstanding <= 0) throw std::invalid_argument("Installment has no outstanding balance");
         if (request.amount.dinars() > outstanding) throw std::invalid_argument("Payment exceeds installment outstanding balance");
 
