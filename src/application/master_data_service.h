@@ -40,6 +40,26 @@ struct NewContract {
     Date firstDueDate;
 };
 
+struct ContractListItem {
+    std::int64_t id;
+    std::string contractNumber;
+    std::string itemDescription;
+    Money totalPrice;
+    Money downPayment;
+    Money financedBalance;
+    int installmentCount;
+    std::string status;
+};
+
+struct InstallmentListItem {
+    std::int64_t id;
+    int sequenceNumber;
+    std::string dueDate;
+    Money scheduledAmount;
+    Money paidAmount;
+    std::string status;
+};
+
 struct ContractRecord {
     std::int64_t id;
     std::string contractNumber;
@@ -62,6 +82,8 @@ class ContractService {
 public:
     explicit ContractService(Database& database) : database_(database) {}
     ContractRecord create(const NewContract& request);
+    std::vector<ContractListItem> listForBeneficiary(std::int64_t beneficiaryId) const;
+    std::vector<InstallmentListItem> listInstallments(std::int64_t contractId) const;
 private:
     Database& database_;
 };
