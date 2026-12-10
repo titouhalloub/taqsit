@@ -75,7 +75,7 @@ CREATE TABLE deferred_debts (
     id INTEGER PRIMARY KEY,
     beneficiary_id INTEGER NOT NULL REFERENCES beneficiaries(id),
     contract_id INTEGER NOT NULL REFERENCES contracts(id),
-    source_shortfall_event_id INTEGER NOT NULL UNIQUE,
+    source_shortfall_event_id INTEGER NOT NULL UNIQUE REFERENCES shortfall_events(id),
     original_amount_dzd INTEGER NOT NULL CHECK(original_amount_dzd > 0),
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','settled','cancelled'))
