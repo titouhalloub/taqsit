@@ -29,6 +29,17 @@
 
 namespace {
 
+QString statusText(const std::string& value) {
+    if (value == "active") return QStringLiteral("نشط");
+    if (value == "completed") return QStringLiteral("مكتمل");
+    if (value == "cancelled") return QStringLiteral("ملغى");
+    if (value == "unpaid") return QStringLiteral("غير مدفوع");
+    if (value == "partial") return QStringLiteral("مدفوع جزئياً");
+    if (value == "paid") return QStringLiteral("مدفوع");
+    if (value == "closed") return QStringLiteral("مؤرشف");
+    return QString::fromStdString(value);
+}
+
 QString moneyText(taqsit::Money value) {
     return QString::number(static_cast<qlonglong>(value.dinars())) + QStringLiteral(" دج");
 }
@@ -123,7 +134,7 @@ private:
                 beneficiariesTable_->setItem(row, 2, new QTableWidgetItem(QString::fromStdString(item.phone)));
                 beneficiariesTable_->setItem(row, 3, new QTableWidgetItem(QString::fromStdString(item.address)));
                 beneficiariesTable_->setItem(row, 4, new QTableWidgetItem(
-                    item.status == "active" ? QStringLiteral("نشط") : QStringLiteral("مؤرشف")));
+                    statusText(item.status)));
             }
             archiveButton_->setEnabled(false);
             contractsTable_->setRowCount(0);
@@ -153,7 +164,7 @@ private:
                 contractsTable_->setItem(row, 3, new QTableWidgetItem(moneyText(item.downPayment)));
                 contractsTable_->setItem(row, 4, new QTableWidgetItem(moneyText(item.financedBalance)));
                 contractsTable_->setItem(row, 5, new QTableWidgetItem(QString::number(item.installmentCount)));
-                contractsTable_->setItem(row, 6, new QTableWidgetItem(QString::fromStdString(item.status)));
+                contractsTable_->setItem(row, 6, new QTableWidgetItem(statusText(item.status)));
             }
         } catch (const std::exception& error) {
             showError(QStringLiteral("تعذر تحميل العقود"), error);
