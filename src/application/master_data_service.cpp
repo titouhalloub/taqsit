@@ -150,7 +150,7 @@ void BeneficiaryService::setActiveLimit(std::int64_t limit) {
 ContractRecord ContractService::create(const NewContract& request) {
     if(request.beneficiaryId<=0) throw std::invalid_argument("Beneficiary ID must be positive");
     if(request.itemDescription.empty()) throw std::invalid_argument("Item description is required");
-    if(request.totalPrice.dinars()<0 || request.downPayment.dinars()<0 ||
+    if(request.totalPrice.dinars()<=0 || request.downPayment.dinars()<0 ||
        request.downPayment>request.totalPrice) throw std::invalid_argument("Contract price or down payment is invalid");
     if(request.installmentCount<=0) throw std::invalid_argument("Installment count must be positive");
     if(!request.firstDueDate.isValid()) throw std::invalid_argument("First due date is invalid");
@@ -173,16 +173,17 @@ ContractRecord ContractService::create(const NewContract& request) {
         const auto number=numbered("C",nextId);
         const auto nominal=financed.dinars()/request.installmentCount;
         Stmt insert(db,
-            "INSERT INTO contracts(id,contract_number,beneficiary_id,item_description,total_price_dzd,down_payment_dzd,financed_balance_dzd,installment_count,installment_amount_dzd,first_due_date) VALUES(?,?,?,?,?,?,?,?,?,?)");
+            "INSERT INTO contracts(id,contract_number,beneficiary_id,item_description,total_price_dzd,down_payment_dzd,financed_balance_dzd,installment_count,installment_amount_dzd,first_due_date,status) VALUES(?,?,?,?,?,?,?,?,?,?,?)");
         insert.integer(1,nextId); insert.text(2,number); insert.integer(3,request.beneficiaryId);
         insert.text(4,request.itemDescription); insert.integer(5,request.totalPrice.dinars());
         insert.integer(6,request.downPayment.dinars()); insert.integer(7,financed.dinars());
         insert.integer(8,request.installmentCount); insert.integer(9,nominal);
-        insert.text(10,dateString(request.firstDueDate)); insert.done();
+        insert.text(10,dateString(request.firstDueDate)); insert.text(11,financed.dinars()==0 ? "completed" : "active"); insert.done();
         for(const auto& item:schedule) {
-            Stmt installment(db,"INSERT INTO installments(contract_id,sequence_number,due_date,scheduled_amount_dzd) VALUES(?,?,?,?)");
+            Stmt installment(db,"INSERT INTO installments(contract_id,sequence_number,due_date,scheduled_amount_dzd,status) VALUES(?,?,?,?,?)");
             installment.integer(1,nextId); installment.integer(2,item.sequenceNumber);
             installment.text(3,dateString(item.dueDate)); installment.integer(4,item.scheduledAmount.dinars());
+            installment.text(5,item.scheduledAmount.dinars()==0 ? "paid" : "unpaid");
             installment.done();
         }
         audit(db,"contract",nextId,"created",
