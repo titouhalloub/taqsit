@@ -149,7 +149,7 @@ InstallmentPaymentResult PaymentService::postInstallmentPayment(const Installmen
                 treatment == ShortfallTreatment::DeferAsSeparateDebt ? "defer_as_debt" : "keep_as_arrears";
 
             Statement event(db,
-                "INSERT INTO shortfall_events(source_installment_id,source_payment_id,shortfall_amount_dzd,treatment,target_installment_id) "
+                R"(,"shortfall_amount_dzd":)" + std::to_string(shortfall) + "}", reason);
                 "VALUES(?,?,?,?,?)");
             event.bindInt(1, request.installmentId);
             event.bindInt(2, paymentId);
@@ -256,7 +256,7 @@ ObligationSettlementResult PaymentService::postObligationSettlement(
     sqlite3* db = database_.handle();
     database_.execute("BEGIN IMMEDIATE;");
     try {
-        const std::string query = std::string("SELECT contract_id,original_amount_dzd,status,COALESCE((SELECT SUM(a.amount_dzd) FROM payment_allocations a JOIN payments p ON p.id=a.payment_id WHERE a.target_type='") + targetType + "' AND a.target_id=? AND p.status='posted'),0) FROM " + table + " WHERE id=?";
+                std::string(R"({"payment_id":)") + std::to_string(paymentId) +
         Statement obligation(db, query.c_str());
         obligation.bindInt(1, request.targetId);
         obligation.bindInt(2, request.targetId);
@@ -295,7 +295,7 @@ ObligationSettlementResult PaymentService::postObligationSettlement(
         statusUpdate.done();
 
         insertAudit(db, targetType, request.targetId, "settlement_posted",
-            std::string("{\"payment_id\":") + std::to_string(paymentId) +
+                std::string(R"({"payment_id":)") + std::to_string(paymentId) +
             ",\"amount_dzd\":" + std::to_string(request.amount.dinars()) +
             ",\"outstanding_after_dzd\":" + std::to_string(remaining) + "}", "Obligation settlement");
         insertAudit(db, "payment", paymentId, "posted",
@@ -344,7 +344,7 @@ void PaymentService::reversePayment(std::int64_t paymentId, const std::string& r
         // Reversing a shortfall-origin payment is allowed only after any later
         // settlements against the generated debt/arrears have themselves been reversed.
         Statement event(db,
-            "SELECT id,source_installment_id,shortfall_amount_dzd,treatment,target_installment_id "
+                R"(,"shortfall_amount_dzd":)" + std::to_string(shortfall) + "}", reason);
             "FROM shortfall_events WHERE source_payment_id=? AND status='active'");
         event.bindInt(1, paymentId);
         const bool hasEvent = event.row();
@@ -376,7 +376,7 @@ void PaymentService::reversePayment(std::int64_t paymentId, const std::string& r
             const char* obligationTable = treatment == "defer_as_debt" ? "deferred_debts" : "arrears";
             const char* obligationType = treatment == "defer_as_debt" ? "deferred_debt" : "arrears";
             const std::string dependencySql =
-                std::string("SELECT COUNT(*) FROM payment_allocations a JOIN payments p ON p.id=a.payment_id "
+                std::string(R"({"payment_id":)") + std::to_string(paymentId) +
                 "WHERE a.target_type='") + obligationType +
                 "' AND a.target_id=(SELECT id FROM " + obligationTable +
                 " WHERE source_shortfall_event_id=?) AND p.status='posted'";
@@ -423,8 +423,8 @@ void PaymentService::reversePayment(std::int64_t paymentId, const std::string& r
                 cancelArrears.done();
             }
             insertAudit(db, "shortfall_event", eventId, "reversed",
-                std::string("{\\"payment_id\\":") + std::to_string(paymentId) +
-                ",\\"shortfall_amount_dzd\\":" + std::to_string(shortfall) + "}", reason);
+                std::string(R"({"payment_id":)") + std::to_string(paymentId) +
+                R"(,"shortfall_amount_dzd":)" + std::to_string(shortfall) + "}", reason);
         }
 
         if (std::string(targetType) == "installment") {
@@ -477,8 +477,8 @@ void PaymentService::reversePayment(std::int64_t paymentId, const std::string& r
         }
 
         insertAudit(db, "payment", paymentId, "reversed",
-            std::string("{\\"amount_dzd\\":") + std::to_string(amount) +
-            ",\\"reversal_id\\":" + std::to_string(reversalId) + "}", reason);
+            std::string(R"({"amount_dzd":)") + std::to_string(amount) +
+            R"(,"reversal_id":)" + std::to_string(reversalId) + "}", reason);
         database_.execute("COMMIT;");
     } catch (...) {
         try { database_.execute("ROLLBACK;"); } catch (...) {}
