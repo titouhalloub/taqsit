@@ -334,7 +334,9 @@ private:
                 obligationsTable_->setItem(row, 1, new QTableWidgetItem(QString::fromStdString(item.contractNumber)));
                 obligationsTable_->setItem(row, 2, new QTableWidgetItem(moneyText(item.originalAmount)));
                 obligationsTable_->setItem(row, 3, new QTableWidgetItem(moneyText(item.settledAmount)));
-                obligationsTable_->setItem(row, 4, new QTableWidgetItem(moneyText(item.outstandingAmount)));
+                auto* outstanding = new QTableWidgetItem(moneyText(item.outstandingAmount));
+                outstanding->setData(Qt::UserRole, static_cast<qlonglong>(item.outstandingAmount.dinars()));
+                obligationsTable_->setItem(row, 4, outstanding);
                 obligationsTable_->setItem(row, 5, new QTableWidgetItem(statusText(item.status)));
             }
         } catch (const std::exception& error) {
@@ -354,9 +356,8 @@ private:
             return;
         }
         const auto id = identity->data(Qt::UserRole).toLongLong();
-        bool ok = false;
-        const auto maxOutstanding = obligationsTable_->item(row, 4)->text().section(' ', 0, 0).toLongLong(&ok);
-        if (!ok || maxOutstanding <= 0) {
+        const auto maxOutstanding = obligationsTable_->item(row, 4)->data(Qt::UserRole).toLongLong();
+        if (maxOutstanding <= 0) {
             QMessageBox::information(this, QStringLiteral("لا يوجد رصيد"), QStringLiteral("هذا الالتزام مسدد بالكامل."));
             return;
         }
