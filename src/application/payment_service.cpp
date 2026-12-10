@@ -15,6 +15,7 @@ public:
     }
     ~Statement() { if (stmt_) sqlite3_finalize(stmt_); }
     sqlite3_stmt* get() const { return stmt_; }
+    void close() { if (stmt_) { sqlite3_finalize(stmt_); stmt_ = nullptr; } }
     void bindInt(int index, std::int64_t value) {
         if (sqlite3_bind_int64(stmt_, index, value) != SQLITE_OK) fail("bind integer");
     }
@@ -88,6 +89,7 @@ InstallmentPaymentResult PaymentService::postInstallmentPayment(const Installmen
         const auto allocated = installment.integer(4);
         const auto adjustments = installment.integer(5);
         const auto outstanding = scheduled + adjustments - allocated;
+        installment.close();
         if (installment.string(3) == "cancelled") throw std::invalid_argument("Cannot pay a cancelled installment");
         if (outstanding <= 0) throw std::invalid_argument("Installment has no outstanding balance");
         if (request.amount.dinars() > outstanding) throw std::invalid_argument("Payment exceeds installment outstanding balance");
