@@ -100,6 +100,20 @@ BeneficiaryRecord BeneficiaryService::create(const NewBeneficiary& request) {
     }
 }
 
+
+std::vector<BeneficiaryListItem> BeneficiaryService::list() const {
+    sqlite3* db = database_.handle();
+    Stmt query(db, "SELECT id, beneficiary_number, full_name, COALESCE(phone,''), COALESCE(address,''), status FROM beneficiaries ORDER BY id DESC");
+    std::vector<BeneficiaryListItem> result;
+    while (query.row()) {
+        result.push_back(BeneficiaryListItem{
+            query.number(0), query.value(1), query.value(2),
+            query.value(3), query.value(4), query.value(5)
+        });
+    }
+    return result;
+}
+
 void BeneficiaryService::close(std::int64_t beneficiaryId, const std::string& reason) {
     if(beneficiaryId<=0) throw std::invalid_argument("Beneficiary ID must be positive");
     if(reason.empty()) throw std::invalid_argument("A reason is required to close a beneficiary");
