@@ -370,7 +370,8 @@ void validateOpenDatabase(sqlite3* db) {
     const int tableStep = sqlite3_step(check);
     const auto tableCount = tableStep == SQLITE_ROW ? sqlite3_column_int(check, 0) : 0;
     sqlite3_finalize(check);
-    if (tableCount != 13) throw std::runtime_error("Backup does not contain the complete Taqsit schema");
+    const int expectedTables = version == 1 ? 11 : (version == 2 ? 12 : 13);
+    if (tableCount != expectedTables) throw std::runtime_error("Backup does not contain the complete Taqsit schema for its version");
 }
 } // namespace
 
