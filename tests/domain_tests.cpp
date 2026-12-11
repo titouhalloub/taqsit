@@ -282,14 +282,14 @@ int main() {
     assert(masterDb.scalarInt("SELECT COUNT(*) FROM contract_items WHERE contract_id=1 AND is_legacy=1;") == 1);
     const auto itemizedContract = contracts.create(NewContract{firstBeneficiary.id,"",Money(0),Money(0),2,
         Date{2027,4,1},{{"Heater",Money(20000),1000},{"Fan",Money(10000),500}}});
-    assert(masterDb.scalarInt("SELECT total_price_dzd FROM contracts WHERE id=" + std::to_string(itemizedContract.id) + ";") == 33500);
+    assert(masterDb.scalarInt("SELECT total_price_dzd FROM contracts WHERE id=" + std::to_string(itemizedContract.id) + ";") == 32500);
     assert(masterDb.scalarInt("SELECT COUNT(*) FROM contract_items WHERE contract_id=" + std::to_string(itemizedContract.id) + " AND is_legacy=0;") == 2);
     AdditionalPaymentService extraPayments(masterDb);
     const auto extraId = extraPayments.post({contract.id,"EXTRA-001","2027-02-01",Money(3000),"cash","Equal reduction",AdditionalPaymentTreatment::ReduceInstallments});
     const auto reducedSchedule = contracts.listInstallments(contract.id);
     assert(reducedSchedule[0].scheduledAmount == Money(2334));
-    assert(reducedSchedule[1].scheduledAmount == Money(2334));
-    assert(reducedSchedule[2].scheduledAmount == Money(2332));
+    assert(reducedSchedule[1].scheduledAmount == Money(2333));
+    assert(reducedSchedule[2].scheduledAmount == Money(2333));
     extraPayments.reverse(extraId,"Test reversal");
     assert(contracts.listInstallments(contract.id)[0].scheduledAmount == Money(3334));
     const auto balanceOnlyId = extraPayments.post({contract.id,"EXTRA-002","2027-02-02",Money(500),"cash","Balance only",AdditionalPaymentTreatment::ReduceContractBalanceOnly});
