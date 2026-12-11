@@ -241,6 +241,50 @@ CREATE TABLE payment_reversals (
 CREATE INDEX idx_payment_reversals_payment ON payment_reversals(payment_id);
 )SQL";
 
+const char* kMigration4 = R"SQL(
+CREATE TABLE contract_items (
+    id INTEGER PRIMARY KEY,
+    contract_id INTEGER NOT NULL REFERENCES contracts(id),
+    line_number INTEGER NOT NULL CHECK(line_number > 0),
+    description TEXT NOT NULL CHECK(length(trim(description)) > 0),
+    original_price_dzd INTEGER NOT NULL CHECK(original_price_dzd >= 0),
+    interest_rate_basis_points INTEGER NOT NULL CHECK(interest_rate_basis_points >= 0),
+    interest_amount_dzd INTEGER NOT NULL CHECK(interest_amount_dzd >= 0),
+    sale_price_dzd INTEGER NOT NULL CHECK(sale_price_dzd = original_price_dzd + interest_amount_dzd),
+    is_legacy INTEGER NOT NULL DEFAULT 0 CHECK(is_legacy IN (0,1)),
+    UNIQUE(contract_id, line_number)
+);
+INSERT INTO contract_items(contract_id,line_number,description,original_price_dzd,
+    interest_rate_basis_points,interest_amount_dzd,sale_price_dzd,is_legacy)
+SELECT id,1,item_description,total_price_dzd,0,0,total_price_dzd,1 FROM contracts;
+CREATE INDEX idx_contract_items_contract ON contract_items(contract_id,line_number);
+
+CREATE TABLE additional_payments (
+    id INTEGER PRIMARY KEY,
+    receipt_number TEXT NOT NULL UNIQUE,
+    contract_id INTEGER NOT NULL REFERENCES contracts(id),
+    paid_at TEXT NOT NULL,
+    amount_dzd INTEGER NOT NULL CHECK(amount_dzd > 0),
+    payment_method TEXT NOT NULL DEFAULT 'cash',
+    notes TEXT,
+    treatment TEXT NOT NULL CHECK(treatment IN ('reduce_installments','reduce_contract_balance_only')),
+    status TEXT NOT NULL DEFAULT 'posted' CHECK(status IN ('posted','reversed')),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_additional_payments_contract_date ON additional_payments(contract_id,paid_at);
+
+CREATE TABLE additional_payment_allocations (
+    id INTEGER PRIMARY KEY,
+    additional_payment_id INTEGER NOT NULL REFERENCES additional_payments(id),
+    installment_id INTEGER NOT NULL REFERENCES installments(id),
+    amount_dzd INTEGER NOT NULL CHECK(amount_dzd > 0),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_additional_payment_allocations_installment ON additional_payment_allocations(installment_id);
+INSERT INTO settings(key,value) VALUES('default_interest_rate_basis_points','0')
+    ON CONFLICT(key) DO NOTHING;
+)SQL";
+
 std::string errorMessage(sqlite3* db, const std::string& prefix) {
     return prefix + ": " + (db ? sqlite3_errmsg(db) : "SQLite unavailable");
 }
@@ -290,7 +334,7 @@ std::int64_t Database::scalarInt(const std::string& sql) const {
 
 void Database::migrate() {
     auto version = scalarInt("PRAGMA user_version;");
-    if (version > 3) throw std::runtime_error("Database schema is newer than this Taqsit build");
+    if (version > 4) throw std::runtime_error("Database schema is newer than this Taqsit build");
     if (version == 0) {
         execute("BEGIN IMMEDIATE;");
         try {
@@ -319,6 +363,17 @@ void Database::migrate() {
         try {
             execute(kMigration3);
             execute("PRAGMA user_version = 3;");
+            execute("COMMIT;");
+        } catch (...) {
+            try { execute("ROLLBACK;"); } catch (...) {}
+            throw;
+        }
+    }
+    if (version < 4) {
+        execute("BEGIN IMMEDIATE;");
+        try {
+            execute(kMigration4);
+            execute("PRAGMA user_version = 4;");
             execute("COMMIT;");
         } catch (...) {
             try { execute("ROLLBACK;"); } catch (...) {}
@@ -364,7 +419,7 @@ void validateOpenDatabase(sqlite3* db) {
     const int versionStep = sqlite3_step(check);
     const auto version = versionStep == SQLITE_ROW ? sqlite3_column_int(check, 0) : -1;
     sqlite3_finalize(check);
-    if (version < 1 || version > 3)
+    if (version < 1 || version > 4)
         throw std::runtime_error("Backup schema version is unsupported");
 
     if (sqlite3_prepare_v2(db,
@@ -377,7 +432,7 @@ void validateOpenDatabase(sqlite3* db) {
     const int tableStep = sqlite3_step(check);
     const auto tableCount = tableStep == SQLITE_ROW ? sqlite3_column_int(check, 0) : 0;
     sqlite3_finalize(check);
-    const int expectedTables = version == 1 ? 11 : (version == 2 ? 12 : 13);
+    const int expectedTables = version == 1 ? 11 : (version == 2 ? 12 : (version == 3 ? 13 : 16));
     if (tableCount != expectedTables) throw std::runtime_error("Backup does not contain the complete Taqsit schema for its version");
 }
 } // namespace
