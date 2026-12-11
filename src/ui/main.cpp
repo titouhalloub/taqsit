@@ -60,6 +60,8 @@
 
 namespace {
 
+QString passwordDigest(const QString& password, const QByteArray& salt);
+
 QString statusText(const std::string& value) {
     if (value == "active") return QStringLiteral("نشط");
     if (value == "completed") return QStringLiteral("مكتمل");
@@ -1095,16 +1097,49 @@ private:
             "SELECT CAST(COALESCE((SELECT value FROM settings WHERE key='active_beneficiary_limit'),'1000') AS INTEGER);")));
         form->addRow(QStringLiteral("الحد الأقصى للمستفيدين النشطين"), limit);
         form->addRow(QStringLiteral("نسبة فائدة التقسيط الافتراضية"), interestRate);
+        QSettings credentials(QStringLiteral("Taqsit"), QStringLiteral("Security"));
+        auto* username = new QLineEdit(credentials.value(QStringLiteral("username")).toString(), &dialog);
+        auto* currentPassword = new QLineEdit(&dialog);
+        auto* newPassword = new QLineEdit(&dialog);
+        auto* confirmPassword = new QLineEdit(&dialog);
+        currentPassword->setEchoMode(QLineEdit::Password);
+        newPassword->setEchoMode(QLineEdit::Password);
+        confirmPassword->setEchoMode(QLineEdit::Password);
+        form->addRow(new QLabel(QStringLiteral("حماية البرنامج"), &dialog));
+        form->addRow(QStringLiteral("اسم المستخدم"), username);
+        form->addRow(QStringLiteral("كلمة المرور الحالية (للتغيير)"), currentPassword);
+        form->addRow(QStringLiteral("كلمة المرور الجديدة"), newPassword);
+        form->addRow(QStringLiteral("تأكيد كلمة المرور الجديدة"), confirmPassword);
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
         form->addRow(buttons);
         connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
         connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
         if (dialog.exec() != QDialog::Accepted) return;
         try {
+            if (username->text().trimmed().isEmpty())
+                throw std::invalid_argument("اسم المستخدم لا يمكن أن يكون فارغاً.");
+            const QString newPass = newPassword->text();
+            if (!newPass.isEmpty()) {
+                const QByteArray salt = credentials.value(QStringLiteral("salt")).toString().toLatin1();
+                if (passwordDigest(currentPassword->text(), salt) != credentials.value(QStringLiteral("password_hash")).toString())
+                    throw std::invalid_argument("كلمة المرور الحالية غير صحيحة.");
+                if (newPass.size() < 8 || newPass != confirmPassword->text())
+                    throw std::invalid_argument("كلمة المرور الجديدة يجب أن تكون 8 أحرف على الأقل وأن يتطابق التأكيد.");
+                const QByteArray newSalt = QByteArray::number(QRandomGenerator::global()->generate64(), 16);
+                credentials.setValue(QStringLiteral("salt"), QString::fromLatin1(newSalt));
+                credentials.setValue(QStringLiteral("password_hash"), passwordDigest(newPass, newSalt));
+            } else if (username->text().trimmed() != credentials.value(QStringLiteral("username")).toString()
+                       && currentPassword->text().isEmpty()) {
+                throw std::invalid_argument("أدخل كلمة المرور الحالية لتغيير اسم المستخدم.");
+            }
+            credentials.setValue(QStringLiteral("username"), username->text().trimmed());
+            credentials.sync();
+            if (credentials.status() != QSettings::NoError)
+                throw std::runtime_error("تعذر حفظ بيانات الدخول.");
             beneficiaries_.setActiveLimit(limit->value());
             const auto basisPoints = static_cast<int>(std::llround(interestRate->value() * 100.0));
             database_.execute("INSERT INTO settings(key,value,updated_at) VALUES('default_interest_rate_basis_points','" + std::to_string(basisPoints) + "',CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP;");
-            QMessageBox::information(this, QStringLiteral("تم الحفظ"), QStringLiteral("تم تحديث الإعدادات. لن تتأثر العقود السابقة."));
+            QMessageBox::information(this, QStringLiteral("تم الحفظ"), QStringLiteral("تم تحديث الإعدادات وبيانات الدخول. لن تتأثر العقود السابقة."));
         } catch (const std::exception& error) { showError(QStringLiteral("تعذر حفظ الإعدادات"), error); }
     }
 
