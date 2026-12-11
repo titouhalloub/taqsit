@@ -1,8 +1,11 @@
 #include "domain/date.h"
 #include "domain/installment_schedule.h"
 #include "domain/money.h"
+#include "domain/interest.h"
+#include "domain/additional_payment.h"
 #include "domain/shortfall_treatment.h"
 #include "application/payment_service.h"
+#include "application/additional_payment_service.h"
 #include "application/master_data_service.h"
 #include "storage/database.h"
 
@@ -17,6 +20,25 @@
 using namespace taqsit;
 
 int main() {
+    // Interest uses integer basis points and half-up DZD rounding.
+    assert(calculateInstallmentInterest(Money(100000), 1000) == Money(10000));
+    assert(calculateInstallmentInterest(Money(101), 5000) == Money(51));
+    assert(calculateInstallmentSalePrice(Money(25000), 1250) == Money(28125));
+    bool interestRejected = false;
+    try { (void)calculateInstallmentInterest(Money(1000), -1); }
+    catch (const std::invalid_argument&) { interestRejected = true; }
+    assert(interestRejected);
+
+    // Additional payments are spread evenly with stable DZD remainder handling.
+    const auto extraSplit = distributeAdditionalPayment(Money(100), {Money(1000), Money(1000), Money(1000)});
+    assert(extraSplit.size() == 3 && extraSplit[0] == Money(34) && extraSplit[1] == Money(33) && extraSplit[2] == Money(33));
+    const auto cappedSplit = distributeAdditionalPayment(Money(50), {Money(5), Money(100), Money(100)});
+    assert(cappedSplit[0] == Money(5) && cappedSplit[1] == Money(23) && cappedSplit[2] == Money(22));
+    bool extraRejected = false;
+    try { (void)distributeAdditionalPayment(Money(101), {Money(50), Money(50)}); }
+    catch (const std::invalid_argument&) { extraRejected = true; }
+    assert(extraRejected);
+
     // Exact split.
     auto exact = buildInstallmentSchedule(Money(30000), 3, Date{2027, 1, 15});
     assert(exact.size() == 3);
@@ -109,8 +131,8 @@ int main() {
     Database database(":memory:");
     database.migrate();
     database.migrate();
-    assert(database.scalarInt("PRAGMA user_version;") == 3);
-    assert(database.scalarInt("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';") == 13);
+    assert(database.scalarInt("PRAGMA user_version;") == 4);
+    assert(database.scalarInt("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';") == 16);
 
     database.execute("INSERT INTO beneficiaries(id, beneficiary_number, full_name, registered_at) VALUES (1, 'B-001', 'Test One', '2027-01-01');");
     database.execute("INSERT INTO beneficiaries(id, beneficiary_number, full_name, registered_at) VALUES (2, 'B-002', 'Test Two', '2027-01-01');");
@@ -256,6 +278,25 @@ int main() {
     assert(listedInstallments.front().scheduledAmount == Money(3334));
     assert(masterDb.scalarInt("SELECT SUM(scheduled_amount_dzd) FROM installments WHERE contract_id=1;") == 10000);
     assert(masterDb.scalarInt("SELECT scheduled_amount_dzd FROM installments WHERE contract_id=1 AND sequence_number=1;") == 3334);
+    // Legacy contracts are migrated to a single immutable legacy item.
+    assert(masterDb.scalarInt("SELECT COUNT(*) FROM contract_items WHERE contract_id=1 AND is_legacy=1;") == 1);
+    const auto itemizedContract = contracts.create(NewContract{firstBeneficiary.id,"",Money(0),Money(0),2,
+        Date{2027,4,1},{{"Heater",Money(20000),1000},{"Fan",Money(10000),500}}});
+    assert(masterDb.scalarInt("SELECT total_price_dzd FROM contracts WHERE id=" + std::to_string(itemizedContract.id) + ";") == 32500);
+    assert(masterDb.scalarInt("SELECT COUNT(*) FROM contract_items WHERE contract_id=" + std::to_string(itemizedContract.id) + " AND is_legacy=0;") == 2);
+    AdditionalPaymentService extraPayments(masterDb);
+    const auto extraId = extraPayments.post({contract.id,"EXTRA-001","2027-02-01",Money(3000),"cash","Equal reduction",AdditionalPaymentTreatment::ReduceInstallments});
+    const auto reducedSchedule = contracts.listInstallments(contract.id);
+    assert(reducedSchedule[0].scheduledAmount == Money(2334));
+    assert(reducedSchedule[1].scheduledAmount == Money(2333));
+    assert(reducedSchedule[2].scheduledAmount == Money(2333));
+    extraPayments.reverse(extraId,"Test reversal");
+    assert(contracts.listInstallments(contract.id)[0].scheduledAmount == Money(3334));
+    const auto balanceOnlyId = extraPayments.post({contract.id,"EXTRA-002","2027-02-02",Money(500),"cash","Balance only",AdditionalPaymentTreatment::ReduceContractBalanceOnly});
+    assert(contracts.listInstallments(contract.id)[0].scheduledAmount == Money(3334));
+    assert(extraPayments.listForContract(contract.id).size() == 2);
+    extraPayments.reverse(balanceOnlyId,"Test reversal");
+
     assert(masterDb.scalarInt("SELECT COUNT(*) FROM installments WHERE contract_id=1 AND due_date IN ('2027-02-28','2027-03-31');") == 2);
 
     const auto cashContract = contracts.create(NewContract{
@@ -270,7 +311,7 @@ int main() {
     beneficiaries.close(firstBeneficiary.id,"Customer account closed by operator");
     listedBeneficiaries = beneficiaries.list();
     assert(listedBeneficiaries.front().status == "closed");
-    assert(masterDb.scalarInt("SELECT COUNT(*) FROM contracts WHERE beneficiary_id=1;") == 2);
+    assert(masterDb.scalarInt("SELECT COUNT(*) FROM contracts WHERE beneficiary_id=1;") == 3);
     const auto secondBeneficiary = beneficiaries.create(NewBeneficiary{"Customer Two","","","2027-01-02"});
     assert(secondBeneficiary.beneficiaryNumber == "B-000002");
     rejected = false;

@@ -94,7 +94,9 @@ InstallmentPaymentResult PaymentService::postInstallmentPayment(const Installmen
             "JOIN payments p ON p.id=a.payment_id WHERE a.target_type='installment' "
             "AND a.target_id=i.id AND p.status='posted'),0), "
             "COALESCE((SELECT SUM(x.amount_dzd) FROM installment_adjustments x "
-            "WHERE x.installment_id=i.id AND x.status='active' AND x.amount_dzd<0),0) "
+            "WHERE x.installment_id=i.id AND x.status='active' AND x.amount_dzd<0),0) - "
+            "COALESCE((SELECT SUM(e.amount_dzd) FROM additional_payment_allocations e JOIN additional_payments ap ON ap.id=e.additional_payment_id "
+            "WHERE e.installment_id=i.id AND ap.status='posted'),0) "
             "FROM installments i JOIN contracts c ON c.id=i.contract_id WHERE i.id=?");
         installment.bindInt(1, request.installmentId);
         if (!installment.row()) throw std::invalid_argument("Installment does not exist");
@@ -459,7 +461,9 @@ void PaymentService::reversePayment(std::int64_t paymentId, const std::string& r
                     "WHEN COALESCE((SELECT SUM(a.amount_dzd) FROM payment_allocations a JOIN payments p ON p.id=a.payment_id "
                     "WHERE a.target_type='installment' AND a.target_id=installments.id AND p.status='posted'),0) >= "
                     "scheduled_amount_dzd + COALESCE((SELECT SUM(x.amount_dzd) FROM installment_adjustments x "
-                    "WHERE x.installment_id=installments.id AND x.status='active' AND x.amount_dzd<0),0) "
+                    "WHERE x.installment_id=installments.id AND x.status='active' AND x.amount_dzd<0),0) - "
+                    "COALESCE((SELECT SUM(e.amount_dzd) FROM additional_payment_allocations e JOIN additional_payments ap ON ap.id=e.additional_payment_id "
+                    "WHERE e.installment_id=installments.id AND ap.status='posted'),0) "
                     "THEN 'paid' ELSE 'partial' END WHERE id=?");
                 update.bindInt(1, installmentId);
                 update.done();
