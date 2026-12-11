@@ -426,7 +426,7 @@ void validateOpenDatabase(sqlite3* db) {
         "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN "
         "('app_meta','settings','beneficiaries','contracts','installments','payments',"
         "'shortfall_events','deferred_debts','arrears','payment_allocations','audit_log',"
-        "'installment_adjustments','payment_reversals');",
+        "'installment_adjustments','payment_reversals','contract_items','additional_payments','additional_payment_allocations');",
         -1, &check, nullptr) != SQLITE_OK)
         throw std::runtime_error("Backup table validation could not be prepared");
     const int tableStep = sqlite3_step(check);
