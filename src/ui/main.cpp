@@ -799,7 +799,8 @@ private:
             const auto sales = database_.scalarInt("SELECT COALESCE(SUM(total_price_dzd),0) FROM contracts WHERE status<>'cancelled';");
             const auto downPayments = database_.scalarInt("SELECT COALESCE(SUM(down_payment_dzd),0) FROM contracts WHERE status<>'cancelled';");
             const auto collectedPayments = database_.scalarInt("SELECT COALESCE(SUM(amount_dzd),0) FROM payments WHERE status='posted';");
-            const auto collected = downPayments + collectedPayments;
+            const auto additionalPayments = database_.scalarInt("SELECT COALESCE(SUM(amount_dzd),0) FROM additional_payments WHERE status='posted';");
+            const auto collected = downPayments + collectedPayments + additionalPayments;
             const auto outstanding = std::max<std::int64_t>(0, sales - collected);
             dashboardLabel_->setText(
                 QStringLiteral("المستفيدون النشطون: %1     |     إجمالي المبيعات: %2 دج     |     المحصل: %3 دج     |     المتبقي: %4 دج")
@@ -889,11 +890,13 @@ private:
             const auto statusValue = status->currentData().toString().toStdString();
             sqlite3_stmt* query = nullptr;
             const char* sql =
-                "SELECT p.receipt_number,p.paid_at,b.full_name,c.contract_number,p.amount_dzd,p.status "
-                "FROM payments p JOIN contracts c ON c.id=p.contract_id "
-                "JOIN beneficiaries b ON b.id=c.beneficiary_id "
-                "WHERE date(p.paid_at)>=date(?) AND date(p.paid_at)<=date(?) "
-                "AND (?='all' OR p.status=?) ORDER BY p.paid_at,p.id";
+                "SELECT receipt_number,paid_at,full_name,contract_number,amount_dzd,status FROM ("
+                "SELECT p.receipt_number AS receipt_number,p.paid_at AS paid_at,b.full_name AS full_name,c.contract_number AS contract_number,p.amount_dzd AS amount_dzd,p.status AS status,p.id AS sort_id "
+                "FROM payments p JOIN contracts c ON c.id=p.contract_id JOIN beneficiaries b ON b.id=c.beneficiary_id "
+                "UNION ALL "
+                "SELECT 'إضافي-'||a.receipt_number,a.paid_at,b.full_name,c.contract_number,a.amount_dzd,a.status,a.id+1000000000 "
+                "FROM additional_payments a JOIN contracts c ON c.id=a.contract_id JOIN beneficiaries b ON b.id=c.beneficiary_id) "
+                "WHERE date(paid_at)>=date(?) AND date(paid_at)<=date(?) AND (?='all' OR status=?) ORDER BY paid_at,sort_id";
             if (sqlite3_prepare_v2(database_.handle(), sql, -1, &query, nullptr) != SQLITE_OK)
                 throw std::runtime_error(sqlite3_errmsg(database_.handle()));
             const auto fromText = from->date().toString(Qt::ISODate).toStdString();
