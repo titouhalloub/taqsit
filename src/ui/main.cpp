@@ -17,7 +17,7 @@
 #include <QGridLayout>
 #include <QPrinter>
 #include <QPrinterInfo>
-#include <QPrintDialog>
+#include <QPrintPreviewDialog>
 #include <QTextDocument>
 #include <QPageSize>
 #include <QPageLayout>
@@ -948,16 +948,24 @@ private:
         }
         printer.setPageSize(QPageSize(QPageSize::A4));
         printer.setPageMargins(QMarginsF(15, 16, 15, 16), QPageLayout::Millimeter);
-        QPrintDialog dialog(&printer, this);
-        dialog.setWindowTitle(title);
-        if (dialog.exec() != QDialog::Accepted) return;
+        // Show the document inside Taqsit before printing. The preview dialog
+        // also provides its own Print action, while keeping the selected printer.
+        QPrintPreviewDialog preview(&printer, this);
+        preview.setWindowTitle(title + QStringLiteral(" — معاينة قبل الطباعة"));
+        preview.setWindowState(preview.windowState() | Qt::WindowMaximized);
 
         QTextDocument document;
         document.setDefaultFont(QFont(QStringLiteral("Arial"), 10));
         document.setPageSize(QPageSize(QPageSize::A4).size(QPageSize::Point));
         document.setDocumentMargin(12);
         document.setHtml(html);
-        document.print(&printer);
+
+        connect(&preview, &QPrintPreviewDialog::paintRequested, &preview,
+            [&document](QPrinter* targetPrinter) {
+                document.print(targetPrinter);
+            });
+        preview.exec();
+
         if (printer.printerState() == QPrinter::Error) {
             QMessageBox::critical(this, QStringLiteral("فشلت الطباعة"), QStringLiteral("تعذر إرسال المستند إلى الطابعة."));
         }
