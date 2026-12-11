@@ -1119,19 +1119,18 @@ private:
             if (username->text().trimmed().isEmpty())
                 throw std::invalid_argument("اسم المستخدم لا يمكن أن يكون فارغاً.");
             const QString newPass = newPassword->text();
-            if (!newPass.isEmpty()) {
+            const bool usernameChanged = username->text().trimmed() != credentials.value(QStringLiteral("username")).toString();
+            if (!newPass.isEmpty() || usernameChanged) {
                 const QByteArray salt = credentials.value(QStringLiteral("salt")).toString().toLatin1();
                 if (passwordDigest(currentPassword->text(), salt) != credentials.value(QStringLiteral("password_hash")).toString())
                     throw std::invalid_argument("كلمة المرور الحالية غير صحيحة.");
+            }
+            if (!newPass.isEmpty()) {
                 if (newPass.size() < 8 || newPass != confirmPassword->text())
                     throw std::invalid_argument("كلمة المرور الجديدة يجب أن تكون 8 أحرف على الأقل وأن يتطابق التأكيد.");
                 const QByteArray newSalt = QByteArray::number(QRandomGenerator::global()->generate64(), 16);
                 credentials.setValue(QStringLiteral("salt"), QString::fromLatin1(newSalt));
                 credentials.setValue(QStringLiteral("password_hash"), passwordDigest(newPass, newSalt));
-            } else if (username->text().trimmed() != credentials.value(QStringLiteral("username")).toString()
-                       && currentPassword->text().isEmpty()) {
-                throw std::invalid_argument("أدخل كلمة المرور الحالية لتغيير اسم المستخدم.");
-            }
             credentials.setValue(QStringLiteral("username"), username->text().trimmed());
             credentials.sync();
             if (credentials.status() != QSettings::NoError)
