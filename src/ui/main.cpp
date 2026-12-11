@@ -34,6 +34,12 @@
 #include <QStringList>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QMenuBar>
+#include <QMenu>
+#include <QAction>
+#include <QCryptographicHash>
+#include <QSettings>
+#include <QRandomGenerator>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QDoubleSpinBox>
@@ -155,31 +161,30 @@ public:
             "font-size: 11pt; font-weight: 700; color: #173b59; padding: 15px 18px;"
             "background: #e8f1f8; border: 1px solid #d2e1ee; border-radius: 10px;"));
         root->addWidget(dashboardLabel_);
-        auto* beneficiaryActions = new QHBoxLayout;
-        auto* addBeneficiaryButton = new QPushButton(QStringLiteral("إضافة مستفيد"));
-        archiveButton_ = new QPushButton(QStringLiteral("أرشفة المستفيد"));
-        auto* addContractButton = new QPushButton(QStringLiteral("إنشاء عقد"));
-        auto* postPaymentButton = new QPushButton(QStringLiteral("تسجيل دفعة للقسط المحدد"));
-        auto* extraPaymentButton = new QPushButton(QStringLiteral("دفعة إضافية للعقد"));
-        auto* paymentHistoryButton = new QPushButton(QStringLiteral("سجل الدفعات وتصحيحها"));
-        auto* reportsButton = new QPushButton(QStringLiteral("التقارير والطباعة"));
-        auto* backupButton = new QPushButton(QStringLiteral("نسخ احتياطي / استعادة"));
-        auto* settingsButton = new QPushButton(QStringLiteral("الإعدادات"));
-        auto* aboutButton = new QPushButton(QStringLiteral("حول البرنامج"));
-        beneficiaryActions->addWidget(addBeneficiaryButton);
-        beneficiaryActions->addWidget(archiveButton_);
-        beneficiaryActions->addWidget(addContractButton);
-        beneficiaryActions->addWidget(postPaymentButton);
-        beneficiaryActions->addWidget(extraPaymentButton);
-        beneficiaryActions->addWidget(paymentHistoryButton);
-        root->addLayout(beneficiaryActions);
-        auto* adminActions = new QHBoxLayout;
-        adminActions->addWidget(reportsButton);
-        adminActions->addWidget(backupButton);
-        adminActions->addWidget(settingsButton);
-        adminActions->addWidget(aboutButton);
-        adminActions->addStretch();
-        root->addLayout(adminActions);
+        auto* menuBar = new QMenuBar(this);
+        menuBar->setNativeMenuBar(false);
+        menuBar->setStyleSheet(QStringLiteral(
+            "QMenuBar { background:#173b59; color:white; padding:5px 8px; font-weight:700; }"
+            "QMenuBar::item { padding:8px 16px; background:transparent; border-radius:5px; }"
+            "QMenuBar::item:selected { background:#285875; }"
+            "QMenu { background:white; color:#243247; border:1px solid #d7e1ec; padding:5px; }"
+            "QMenu::item { padding:8px 28px; } QMenu::item:selected { background:#eaf2fb; }"));
+        auto* fileMenu = menuBar->addMenu(QStringLiteral("ملف"));
+        auto* operationsMenu = menuBar->addMenu(QStringLiteral("عمليات"));
+        auto* reportsMenu = menuBar->addMenu(QStringLiteral("التقارير والطباعة"));
+        auto* settingsMenu = menuBar->addMenu(QStringLiteral("الإعدادات"));
+        auto* aboutMenu = menuBar->addMenu(QStringLiteral("حول البرنامج"));
+        auto* addContractAction = fileMenu->addAction(QStringLiteral("إنشاء عقد"));
+        auto* backupAction = fileMenu->addAction(QStringLiteral("نسخ احتياطي / استعادة"));
+        auto* addBeneficiaryAction = operationsMenu->addAction(QStringLiteral("إضافة مستفيد"));
+        auto* archiveBeneficiaryAction = operationsMenu->addAction(QStringLiteral("أرشفة مستفيد"));
+        auto* postPaymentAction = operationsMenu->addAction(QStringLiteral("تسجيل دفعة لقسط محدد"));
+        auto* extraPaymentAction = operationsMenu->addAction(QStringLiteral("دفع دفعة إضافية للعقد"));
+        auto* paymentHistoryAction = operationsMenu->addAction(QStringLiteral("سجل الدفعات وتصحيحها"));
+        auto* reportsAction = reportsMenu->addAction(QStringLiteral("التقارير والطباعة"));
+        auto* settingsAction = settingsMenu->addAction(QStringLiteral("الإعدادات"));
+        auto* aboutAction = aboutMenu->addAction(QStringLiteral("حول البرنامج"));
+        root->addWidget(menuBar);
 
         auto* beneficiaryTitle = new QLabel(QStringLiteral("01  |  المستفيدون"));
         beneficiaryTitle->setStyleSheet(QStringLiteral("font-size: 13pt; font-weight: 800; color: #315875; padding-top: 5px;"));
@@ -236,16 +241,16 @@ public:
         connect(settleButton, &QPushButton::clicked, this,
             [this] { settleObligation(static_cast<taqsit::ObligationKind>(obligationKind_->currentData().toInt())); });
 
-        connect(addBeneficiaryButton, &QPushButton::clicked, this, [this] { addBeneficiary(); });
-        connect(archiveButton_, &QPushButton::clicked, this, [this] { archiveBeneficiary(); });
-        connect(addContractButton, &QPushButton::clicked, this, [this] { addContract(); });
-        connect(postPaymentButton, &QPushButton::clicked, this, [this] { postInstallmentPayment(); });
-        connect(extraPaymentButton, &QPushButton::clicked, this, [this] { postAdditionalPayment(); });
-        connect(paymentHistoryButton, &QPushButton::clicked, this, [this] { openPaymentHistory(); });
-        connect(reportsButton, &QPushButton::clicked, this, [this] { openReports(); });
-        connect(backupButton, &QPushButton::clicked, this, [this] { manageBackup(); });
-        connect(settingsButton, &QPushButton::clicked, this, [this] { openSettings(); });
-        connect(aboutButton, &QPushButton::clicked, this, [this] { showAbout(); });
+        connect(addBeneficiaryAction, &QAction::triggered, this, [this] { addBeneficiary(); });
+        connect(archiveBeneficiaryAction, &QAction::triggered, this, [this] { archiveBeneficiary(); });
+        connect(addContractAction, &QAction::triggered, this, [this] { addContract(); });
+        connect(postPaymentAction, &QAction::triggered, this, [this] { postInstallmentPayment(); });
+        connect(extraPaymentAction, &QAction::triggered, this, [this] { postAdditionalPayment(); });
+        connect(paymentHistoryAction, &QAction::triggered, this, [this] { openPaymentHistory(); });
+        connect(reportsAction, &QAction::triggered, this, [this] { openReports(); });
+        connect(backupAction, &QAction::triggered, this, [this] { manageBackup(); });
+        connect(settingsAction, &QAction::triggered, this, [this] { openSettings(); });
+        connect(aboutAction, &QAction::triggered, this, [this] { showAbout(); });
         connect(beneficiariesTable_, &QTableWidget::itemSelectionChanged, this, [this] { refreshContracts(); });
         connect(contractsTable_, &QTableWidget::itemSelectionChanged, this, [this] { refreshInstallments(); });
         refreshBeneficiaries();
