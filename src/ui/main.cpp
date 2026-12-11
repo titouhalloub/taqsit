@@ -957,7 +957,7 @@ private:
                 ".empty{text-align:center;color:#718096;padding:22px!important;}"
                 ".footer{border-top:1px solid #dce5ee;margin-top:22px;padding-top:10px;color:#718096;font-size:8pt;}"
                 "</style></head><body dir='rtl'>"
-                "<div class='masthead'><div class='brand'>تقسيط | نظام إدارة المبيعات والتحصيل</div>"
+                "<div class='masthead'><div class='brand'><span style='display:inline-block;background:#173b59;color:#fff;padding:5px 12px;border-bottom:3px solid #20a6a1;border-radius:5px;margin-left:8px'>T</span> تقسيط | نظام إدارة المبيعات والتحصيل</div>"
                 "<h1>تقرير حركة التحصيل</h1><div class='subtitle'>كشف تفصيلي بالدفعات المسجلة والحركات المعكوسة</div></div>"
                 "<div class='meta'><b>الفترة:</b> %1 &nbsp;&nbsp; <b>نوع الحركات:</b> %2"
                 " &nbsp;&nbsp; <b>تاريخ إعداد التقرير:</b> %3</div>"
