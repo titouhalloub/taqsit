@@ -130,12 +130,22 @@ public:
         scroll->setWidget(content);
         windowLayout->addWidget(scroll);
 
+        auto* brandRow = new QHBoxLayout();
+        auto* logoMark = new QLabel(QStringLiteral("T"));
+        logoMark->setAlignment(Qt::AlignCenter);
+        logoMark->setFixedSize(48, 48);
+        logoMark->setStyleSheet(QStringLiteral("font-size: 25px; font-weight: 900; color: #ffffff; background: #173b59; border: 4px solid #20a6a1; border-radius: 14px;"));
+        auto* brandText = new QVBoxLayout();
         auto* brandTitle = new QLabel(QStringLiteral("تقسيط"));
         brandTitle->setStyleSheet(QStringLiteral("font-size: 25px; font-weight: 800; color: #173b59; padding: 2px 4px;"));
         auto* brandSubtitle = new QLabel(QStringLiteral("إدارة المبيعات بالتقسيط والتحصيل — لوحة العمل"));
         brandSubtitle->setStyleSheet(QStringLiteral("font-size: 10pt; color: #718096; padding: 0 4px 5px 4px;"));
-        root->addWidget(brandTitle);
-        root->addWidget(brandSubtitle);
+        brandText->addWidget(brandTitle);
+        brandText->addWidget(brandSubtitle);
+        brandRow->addWidget(logoMark);
+        brandRow->addLayout(brandText);
+        brandRow->addStretch();
+        root->addLayout(brandRow);
 
         dashboardLabel_ = new QLabel(this);
         dashboardLabel_->setAlignment(Qt::AlignCenter);
@@ -153,6 +163,7 @@ public:
         auto* reportsButton = new QPushButton(QStringLiteral("التقارير والطباعة"));
         auto* backupButton = new QPushButton(QStringLiteral("نسخ احتياطي / استعادة"));
         auto* settingsButton = new QPushButton(QStringLiteral("الإعدادات"));
+        auto* aboutButton = new QPushButton(QStringLiteral("حول البرنامج"));
         beneficiaryActions->addWidget(addBeneficiaryButton);
         beneficiaryActions->addWidget(archiveButton_);
         beneficiaryActions->addWidget(addContractButton);
@@ -163,6 +174,7 @@ public:
         adminActions->addWidget(reportsButton);
         adminActions->addWidget(backupButton);
         adminActions->addWidget(settingsButton);
+        adminActions->addWidget(aboutButton);
         adminActions->addStretch();
         root->addLayout(adminActions);
 
@@ -229,6 +241,7 @@ public:
         connect(reportsButton, &QPushButton::clicked, this, [this] { openReports(); });
         connect(backupButton, &QPushButton::clicked, this, [this] { manageBackup(); });
         connect(settingsButton, &QPushButton::clicked, this, [this] { openSettings(); });
+        connect(aboutButton, &QPushButton::clicked, this, [this] { showAbout(); });
         connect(beneficiariesTable_, &QTableWidget::itemSelectionChanged, this, [this] { refreshContracts(); });
         connect(contractsTable_, &QTableWidget::itemSelectionChanged, this, [this] { refreshInstallments(); });
         refreshBeneficiaries();
@@ -1080,6 +1093,15 @@ private:
             database_.execute("INSERT INTO settings(key,value,updated_at) VALUES('default_interest_rate_basis_points','" + std::to_string(basisPoints) + "',CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP;");
             QMessageBox::information(this, QStringLiteral("تم الحفظ"), QStringLiteral("تم تحديث الإعدادات. لن تتأثر العقود السابقة."));
         } catch (const std::exception& error) { showError(QStringLiteral("تعذر حفظ الإعدادات"), error); }
+    }
+
+    void showAbout() {
+        QMessageBox box(this);
+        box.setWindowTitle(QStringLiteral("حول تقسيط"));
+        box.setIcon(QMessageBox::Information);
+        box.setText(QStringLiteral("<h2 style='color:#173b59'>تقسيط</h2><p>نظام إدارة المبيعات بالتقسيط والتحصيل</p><hr><p><b>تطوير:</b> Reda Halloub</p><p><a href='mailto:titouhalloub@gmail.com'>titouhalloub@gmail.com</a></p><p style='color:#20a6a1'>إدارة واضحة. تحصيل منظم.</p>"));
+        box.setTextFormat(Qt::RichText);
+        box.exec();
     }
 
     void showError(const QString& title, const std::exception& error) {
