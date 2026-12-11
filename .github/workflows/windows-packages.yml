@@ -5,7 +5,7 @@ on:
   pull_request:
     branches: [develop]
   push:
-    branches: [develop]
+    branches: [develop, feat/direct-printing-receipts-reports]
     tags:
       - "v*"
 
