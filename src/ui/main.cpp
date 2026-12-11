@@ -16,6 +16,8 @@
 #include <QFileDialog>
 #include <QGridLayout>
 #include <QPrinter>
+#include <QPrinterInfo>
+#include <QPrintDialog>
 #include <QTextDocument>
 #include <QPageSize>
 #include <QPageLayout>
@@ -687,11 +689,14 @@ private:
         layout->addWidget(table);
         auto* actions = new QHBoxLayout;
         auto* reverseButton = new QPushButton(QStringLiteral("عكس الدفعة المحددة"));
+        auto* printReceiptButton = new QPushButton(QStringLiteral("طباعة الوصل"));
         auto* receiptButton = new QPushButton(QStringLiteral("تصدير الوصل PDF"));
         auto* closeButton = new QPushButton(QStringLiteral("إغلاق"));
         reverseButton->setEnabled(false);
+        printReceiptButton->setEnabled(false);
         receiptButton->setEnabled(false);
         actions->addWidget(reverseButton);
+        actions->addWidget(printReceiptButton);
         actions->addWidget(receiptButton);
         actions->addStretch();
         actions->addWidget(closeButton);
@@ -718,10 +723,11 @@ private:
             reverseButton->setEnabled(false);
         };
         refresh();
-        connect(table, &QTableWidget::itemSelectionChanged, &dialog, [table, reverseButton, receiptButton] {
+        connect(table, &QTableWidget::itemSelectionChanged, &dialog, [table, reverseButton, printReceiptButton, receiptButton] {
             const int row = table->currentRow();
             reverseButton->setEnabled(row >= 0 && table->item(row, 6) &&
                 table->item(row, 6)->data(Qt::UserRole).toString() == QStringLiteral("posted"));
+            printReceiptButton->setEnabled(row >= 0 && table->item(row, 0));
             receiptButton->setEnabled(row >= 0 && table->item(row, 0));
         });
         connect(reverseButton, &QPushButton::clicked, &dialog, [&] {
@@ -748,6 +754,12 @@ private:
             } catch (const std::exception& error) {
                 QMessageBox::warning(&dialog, QStringLiteral("تعذر عكس الدفعة"), QString::fromUtf8(error.what()));
             }
+        });
+        connect(printReceiptButton, &QPushButton::clicked, &dialog, [&] {
+            const int row = table->currentRow();
+            if (row < 0 || !table->item(row, 0)) return;
+            try { printReceipt(table->item(row, 0)->data(Qt::UserRole).toLongLong()); }
+            catch (const std::exception& error) { QMessageBox::warning(&dialog, QStringLiteral("تعذرت طباعة الوصل"), QString::fromUtf8(error.what())); }
         });
         connect(receiptButton, &QPushButton::clicked, &dialog, [&] {
             const int row = table->currentRow();
@@ -913,6 +925,31 @@ private:
         QMessageBox::information(this, QStringLiteral("تم التصدير"), QStringLiteral("تم حفظ الملف في:\\n") + outputPath);
     }
 
+    void printHtml(const QString& title, const QString& html) {
+        if (QPrinterInfo::availablePrinters().isEmpty()) {
+            QMessageBox::information(this, QStringLiteral("لا توجد طابعة مثبتة"),
+                QStringLiteral("لم يعثر البرنامج على طابعة في Windows. ثبّت طابعة فعلية أو طابعة افتراضية مثل Microsoft Print to PDF، ثم أعد المحاولة. يمكنك حالياً استخدام خيار تصدير PDF."));
+            return;
+        }
+
+        QPrinter printer(QPrinter::HighResolution);
+        printer.setPageSize(QPageSize(QPageSize::A4));
+        printer.setPageMargins(QMarginsF(15, 16, 15, 16), QPageLayout::Millimeter);
+        QPrintDialog dialog(&printer, this);
+        dialog.setWindowTitle(title);
+        if (dialog.exec() != QDialog::Accepted) return;
+
+        QTextDocument document;
+        document.setDefaultFont(QFont(QStringLiteral("Arial"), 10));
+        document.setPageSize(QPageSize(QPageSize::A4).size(QPageSize::Point));
+        document.setDocumentMargin(12);
+        document.setHtml(html);
+        document.print(&printer);
+        if (printer.printerState() == QPrinter::Error) {
+            QMessageBox::critical(this, QStringLiteral("فشلت الطباعة"), QStringLiteral("تعذر إرسال المستند إلى الطابعة."));
+        }
+    }
+
     void openReports() {
         QDialog dialog(this);
         dialog.setWindowTitle(QStringLiteral("التقارير والتحصيل"));
@@ -952,9 +989,10 @@ private:
         table->setMinimumHeight(320);
         root->addWidget(table, 1);
         auto* actions = new QHBoxLayout;
+        auto* print = new QPushButton(QStringLiteral("طباعة التقرير"), &dialog);
         auto* pdf = new QPushButton(QStringLiteral("تصدير التقرير PDF"), &dialog);
         auto* close = new QPushButton(QStringLiteral("إغلاق"), &dialog);
-        actions->addWidget(pdf); actions->addStretch(); actions->addWidget(close);
+        actions->addWidget(print); actions->addWidget(pdf); actions->addStretch(); actions->addWidget(close);
         root->addLayout(actions);
 
         QString reportHtml;
@@ -1079,6 +1117,10 @@ private:
                 }
             }
         });
+        connect(print, &QPushButton::clicked, &dialog, [&] {
+            if (reportHtml.isEmpty()) load();
+            if (!reportHtml.isEmpty()) printHtml(QStringLiteral("طباعة تقرير التحصيل"), reportHtml);
+        });
         connect(pdf, &QPushButton::clicked, &dialog, [&] {
             if (reportHtml.isEmpty()) load();
             if (!reportHtml.isEmpty()) savePdf(QStringLiteral("تصدير تقرير التحصيل"), reportHtml);
@@ -1088,13 +1130,13 @@ private:
         dialog.exec();
     }
 
-    void exportReceiptPdf(std::int64_t paymentId) {
+    QString receiptHtml(std::int64_t paymentId) {
         taqsit::PaymentService payments(database_);
         const auto rows = payments.listPayments();
         const auto found = std::find_if(rows.begin(), rows.end(),
             [paymentId](const taqsit::PaymentListItem& item) { return item.id == paymentId; });
         if (found == rows.end()) throw std::runtime_error("Payment record not found");
-        const auto html = QStringLiteral(
+        return QStringLiteral(
             "<html><body dir='rtl'><h2 align='center'>وصل استلام — تقسيط</h2>"
             "<p>رقم الوصل: %1</p><p>التاريخ: %2</p><p>المستفيد: %3</p>"
             "<p>رقم العقد: %4</p><h3>المبلغ المستلم: %5 دج</h3>"
@@ -1105,7 +1147,14 @@ private:
                  QString::fromStdString(found->contractNumber).toHtmlEscaped(),
                  QString::number(static_cast<qlonglong>(found->amount.dinars())),
                  statusText(found->status).toHtmlEscaped());
-        savePdf(QStringLiteral("تصدير وصل الدفع"), html);
+    }
+
+    void printReceipt(std::int64_t paymentId) {
+        printHtml(QStringLiteral("طباعة وصل الدفع"), receiptHtml(paymentId));
+    }
+
+    void exportReceiptPdf(std::int64_t paymentId) {
+        savePdf(QStringLiteral("تصدير وصل الدفع"), receiptHtml(paymentId));
     }
 
     void manageBackup() {
