@@ -1,6 +1,7 @@
 #include "application/master_data_service.h"
 #include "application/payment_service.h"
 #include "domain/shortfall_treatment.h"
+#include "domain/interest.h"
 #include "storage/database.h"
 
 #include <QAbstractItemView>
@@ -41,6 +42,8 @@
 #include <QWidget>
 
 #include <cstdint>
+#include <cmath>
+#include <limits>
 #include <algorithm>
 #include <optional>
 #include <string>
@@ -385,11 +388,27 @@ private:
             return;
         }
         QDialog dialog(this);
-        dialog.setWindowTitle(QStringLiteral("إنشاء عقد تقسيط"));
+        dialog.setWindowTitle(QStringLiteral("إنشاء عقد بعناصر متعددة"));
+        dialog.setMinimumWidth(760);
         dialog.setLayoutDirection(Qt::RightToLeft);
-        auto* form = new QFormLayout(&dialog);
-        auto* description = new QLineEdit(&dialog);
-        auto* total = new QLineEdit(&dialog);
+        auto* layout = new QVBoxLayout(&dialog);
+        auto* hint = new QLabel(QStringLiteral("أضف كل سلعة أو خدمة وسعرها الأصلي ونسبة فائدة التقسيط. يحسب سعر البيع تلقائياً."), &dialog);
+        hint->setWordWrap(true);
+        layout->addWidget(hint);
+        auto* items = new QTableWidget(0, 4, &dialog);
+        items->setHorizontalHeaderLabels({QStringLiteral("السلعة / الخدمة"), QStringLiteral("السعر الأصلي (دج)"), QStringLiteral("الفائدة %"), QStringLiteral("سعر البيع (دج)")});
+        items->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+        items->setLayoutDirection(Qt::RightToLeft);
+        layout->addWidget(items);
+        auto* itemActions = new QHBoxLayout();
+        auto* addItem = new QPushButton(QStringLiteral("إضافة عنصر"), &dialog);
+        auto* removeItem = new QPushButton(QStringLiteral("حذف العنصر المحدد"), &dialog);
+        itemActions->addWidget(addItem);
+        itemActions->addWidget(removeItem);
+        layout->addLayout(itemActions);
+        auto* totalLabel = new QLabel(QStringLiteral("إجمالي العناصر: 0 دج"), &dialog);
+        layout->addWidget(totalLabel);
+        auto* form = new QFormLayout();
         auto* down = new QLineEdit(QStringLiteral("0"), &dialog);
         auto* count = new QSpinBox(&dialog);
         count->setRange(1, 600);
@@ -397,32 +416,77 @@ private:
         auto* firstDue = new QDateEdit(QDate::currentDate().addMonths(1), &dialog);
         firstDue->setCalendarPopup(true);
         firstDue->setDisplayFormat(QStringLiteral("yyyy-MM-dd"));
-        form->addRow(QStringLiteral("السلعة / الخدمة *"), description);
-        form->addRow(QStringLiteral("السعر الإجمالي (دج) *"), total);
         form->addRow(QStringLiteral("التسبيق (دج)"), down);
         form->addRow(QStringLiteral("عدد الأقساط الشهرية"), count);
         form->addRow(QStringLiteral("تاريخ أول استحقاق"), firstDue);
+        layout->addLayout(form);
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
-        form->addRow(buttons);
+        layout->addWidget(buttons);
+        const auto defaultRate = database_.scalarInt("SELECT CAST(COALESCE((SELECT value FROM settings WHERE key='default_interest_rate_basis_points'),'0') AS INTEGER);");
+        const auto addRow = [items, defaultRate] {
+            const int row = items->rowCount();
+            items->insertRow(row);
+            items->setItem(row, 0, new QTableWidgetItem());
+            items->setItem(row, 1, new QTableWidgetItem(QStringLiteral("0")));
+            items->setItem(row, 2, new QTableWidgetItem(QString::number(defaultRate / 100.0, 'f', 2)));
+            items->setItem(row, 3, new QTableWidgetItem(QStringLiteral("0")));
+            items->item(row, 3)->setFlags(items->item(row, 3)->flags() & ~Qt::ItemIsEditable);
+        };
+        const auto recalculate = [items, totalLabel] {
+            std::int64_t total = 0;
+            for (int row = 0; row < items->rowCount(); ++row) {
+                bool priceOk = false, rateOk = false;
+                const auto price = items->item(row, 1)->text().toLongLong(&priceOk);
+                const auto rate = items->item(row, 2)->text().toDouble(&rateOk);
+                if (!priceOk || !rateOk || price < 0 || rate < 0 || rate > 1000) {
+                    items->item(row, 3)->setText(QStringLiteral("—"));
+                    continue;
+                }
+                const auto basisPoints = static_cast<std::int32_t>(std::llround(rate * 100.0));
+                try {
+                    const auto sale = taqsit::calculateInstallmentSalePrice(taqsit::Money(price), basisPoints).dinars();
+                    items->item(row, 3)->setText(QString::number(sale));
+                    if (sale > 0 && total <= INT64_MAX - sale) total += sale;
+                } catch (...) { items->item(row, 3)->setText(QStringLiteral("—")); }
+            }
+            totalLabel->setText(QStringLiteral("إجمالي العناصر: ") + moneyText(taqsit::Money(total)));
+        };
+        connect(addItem, &QPushButton::clicked, &dialog, [addRow, recalculate] { addRow(); recalculate(); });
+        connect(removeItem, &QPushButton::clicked, &dialog, [items, recalculate] {
+            if (items->currentRow() >= 0) items->removeRow(items->currentRow());
+            recalculate();
+        });
+        connect(items, &QTableWidget::itemChanged, &dialog, [recalculate](QTableWidgetItem*) { recalculate(); });
+        addRow();
+        recalculate();
         connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
         connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
         if (dialog.exec() != QDialog::Accepted) return;
         try {
-            if (description->text().trimmed().isEmpty())
-                throw std::invalid_argument("Item description is required");
-            const auto totalAmount = readAmount(total, QStringLiteral("السعر الإجمالي"));
+            std::vector<taqsit::ContractItemInput> lines;
+            for (int row = 0; row < items->rowCount(); ++row) {
+                const auto description = items->item(row, 0)->text().trimmed();
+                bool priceOk = false, rateOk = false;
+                const auto price = items->item(row, 1)->text().toLongLong(&priceOk);
+                const auto rate = items->item(row, 2)->text().toDouble(&rateOk);
+                if (description.isEmpty() || !priceOk || price <= 0 || !rateOk || rate < 0 || rate > 1000)
+                    throw std::invalid_argument("يرجى إدخال اسم وسعر صحيح ونسبة فائدة من 0 إلى 1000 لكل عنصر.");
+                lines.push_back({description.toStdString(), taqsit::Money(price),
+                    static_cast<std::int32_t>(std::llround(rate * 100.0))});
+            }
+            if (lines.empty()) throw std::invalid_argument("أضف عنصراً واحداً على الأقل.");
             const auto downAmount = readAmount(down, QStringLiteral("التسبيق"));
             const auto date = firstDue->date();
-            const auto record = contracts_.create({beneficiaryId, description->text().trimmed().toStdString(),
-                taqsit::Money(totalAmount), taqsit::Money(downAmount), count->value(),
-                taqsit::Date{date.year(), date.month(), date.day()}});
+            taqsit::NewContract request{beneficiaryId, QStringLiteral("عقد متعدد العناصر").toStdString(),
+                taqsit::Money(0), taqsit::Money(downAmount), count->value(),
+                taqsit::Date{date.year(), date.month(), date.day()}, lines};
+            const auto record = contracts_.create(request);
             refreshContracts();
             refreshDashboard();
             QMessageBox::information(this, QStringLiteral("تم إنشاء العقد"),
                 QStringLiteral("رقم العقد: ") + QString::fromStdString(record.contractNumber));
         } catch (const std::exception& error) { showError(QStringLiteral("تعذر إنشاء العقد"), error); }
     }
-
 
     void refreshObligations(taqsit::ObligationKind kind) {
         try {
