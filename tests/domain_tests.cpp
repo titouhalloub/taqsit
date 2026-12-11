@@ -5,6 +5,7 @@
 #include "domain/additional_payment.h"
 #include "domain/shortfall_treatment.h"
 #include "application/payment_service.h"
+#include "application/additional_payment_service.h"
 #include "application/master_data_service.h"
 #include "storage/database.h"
 
@@ -277,6 +278,25 @@ int main() {
     assert(listedInstallments.front().scheduledAmount == Money(3334));
     assert(masterDb.scalarInt("SELECT SUM(scheduled_amount_dzd) FROM installments WHERE contract_id=1;") == 10000);
     assert(masterDb.scalarInt("SELECT scheduled_amount_dzd FROM installments WHERE contract_id=1 AND sequence_number=1;") == 3334);
+    // Legacy contracts are migrated to a single immutable legacy item.
+    assert(masterDb.scalarInt("SELECT COUNT(*) FROM contract_items WHERE contract_id=1 AND is_legacy=1;") == 1);
+    const auto itemizedContract = contracts.create(NewContract{firstBeneficiary.id,"",Money(0),Money(0),2,
+        Date{2027,4,1},{{"Heater",Money(20000),1000},{"Fan",Money(10000),500}}});
+    assert(masterDb.scalarInt("SELECT total_price_dzd FROM contracts WHERE id=" + std::to_string(itemizedContract.id) + ";") == 33500);
+    assert(masterDb.scalarInt("SELECT COUNT(*) FROM contract_items WHERE contract_id=" + std::to_string(itemizedContract.id) + " AND is_legacy=0;") == 2);
+    AdditionalPaymentService extraPayments(masterDb);
+    const auto extraId = extraPayments.post({contract.id,"EXTRA-001","2027-02-01",Money(3000),"cash","Equal reduction",AdditionalPaymentTreatment::ReduceInstallments});
+    const auto reducedSchedule = contracts.listInstallments(contract.id);
+    assert(reducedSchedule[0].scheduledAmount == Money(2334));
+    assert(reducedSchedule[1].scheduledAmount == Money(2334));
+    assert(reducedSchedule[2].scheduledAmount == Money(2332));
+    extraPayments.reverse(extraId,"Test reversal");
+    assert(contracts.listInstallments(contract.id)[0].scheduledAmount == Money(3334));
+    const auto balanceOnlyId = extraPayments.post({contract.id,"EXTRA-002","2027-02-02",Money(500),"cash","Balance only",AdditionalPaymentTreatment::ReduceContractBalanceOnly});
+    assert(contracts.listInstallments(contract.id)[0].scheduledAmount == Money(3334));
+    assert(extraPayments.listForContract(contract.id).size() == 2);
+    extraPayments.reverse(balanceOnlyId,"Test reversal");
+
     assert(masterDb.scalarInt("SELECT COUNT(*) FROM installments WHERE contract_id=1 AND due_date IN ('2027-02-28','2027-03-31');") == 2);
 
     const auto cashContract = contracts.create(NewContract{
