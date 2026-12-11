@@ -68,6 +68,71 @@ QString passwordDigest(const QString& password, const QByteArray& salt) {
     return QString::fromLatin1(digest.toHex());
 }
 
+bool authenticateUser() {
+    QSettings credentials(QStringLiteral("Taqsit"), QStringLiteral("Security"));
+    for (;;) {
+        const bool firstRun = credentials.value(QStringLiteral("password_hash")).toString().isEmpty();
+        QDialog dialog;
+        dialog.setWindowTitle(firstRun ? QStringLiteral("إعداد حساب الدخول لأول مرة")
+                                       : QStringLiteral("تسجيل الدخول إلى تقسيط"));
+        dialog.setLayoutDirection(Qt::RightToLeft);
+        dialog.setMinimumWidth(380);
+        auto* form = new QFormLayout(&dialog);
+        auto* username = new QLineEdit(firstRun ? QString() : credentials.value(QStringLiteral("username")).toString(), &dialog);
+        auto* password = new QLineEdit(&dialog);
+        password->setEchoMode(QLineEdit::Password);
+        form->addRow(QStringLiteral("اسم المستخدم"), username);
+        form->addRow(firstRun ? QStringLiteral("إنشاء كلمة المرور") : QStringLiteral("كلمة المرور"), password);
+        QLineEdit* confirmation = nullptr;
+        if (firstRun) {
+            confirmation = new QLineEdit(&dialog);
+            confirmation->setEchoMode(QLineEdit::Password);
+            form->addRow(QStringLiteral("تأكيد كلمة المرور"), confirmation);
+        }
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok, &dialog);
+        if (!firstRun) buttons->addButton(QDialogButtonBox::Cancel);
+        form->addRow(buttons);
+        QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        if (dialog.exec() != QDialog::Accepted) return false;
+
+        const QString enteredUser = username->text().trimmed();
+        const QString enteredPassword = password->text();
+        if (enteredUser.isEmpty() || enteredPassword.isEmpty()) {
+            QMessageBox::warning(nullptr, QStringLiteral("بيانات غير مكتملة"),
+                                 QStringLiteral("أدخل اسم المستخدم وكلمة المرور."));
+            continue;
+        }
+        if (firstRun) {
+            if (enteredPassword.size() < 8 || enteredPassword != confirmation->text()) {
+                QMessageBox::warning(nullptr, QStringLiteral("كلمة مرور غير صالحة"),
+                    QStringLiteral("يجب أن تتكون كلمة المرور من 8 أحرف على الأقل وأن يتطابق التأكيد."));
+                continue;
+            }
+            const QByteArray salt = QByteArray::number(QRandomGenerator::global()->generate64(), 16);
+            credentials.setValue(QStringLiteral("username"), enteredUser);
+            credentials.setValue(QStringLiteral("salt"), QString::fromLatin1(salt));
+            credentials.setValue(QStringLiteral("password_hash"), passwordDigest(enteredPassword, salt));
+            credentials.sync();
+            if (credentials.status() != QSettings::NoError) {
+                QMessageBox::critical(nullptr, QStringLiteral("خطأ"),
+                                      QStringLiteral("تعذر حفظ بيانات الدخول."));
+                return false;
+            }
+            return true;
+        }
+
+        const QByteArray salt = credentials.value(QStringLiteral("salt")).toString().toLatin1();
+        const QString savedUser = credentials.value(QStringLiteral("username")).toString();
+        const QString savedHash = credentials.value(QStringLiteral("password_hash")).toString();
+        if (enteredUser == savedUser && passwordDigest(enteredPassword, salt) == savedHash)
+            return true;
+
+        QMessageBox::warning(nullptr, QStringLiteral("تعذر تسجيل الدخول"),
+                             QStringLiteral("اسم المستخدم أو كلمة المرور غير صحيح."));
+    }
+}
+
 QString statusText(const std::string& value) {
     if (value == "active") return QStringLiteral("نشط");
     if (value == "completed") return QStringLiteral("مكتمل");
@@ -1234,6 +1299,7 @@ int main(int argc, char* argv[]) {
         const QString dbPath = QDir(dataDir).filePath(QStringLiteral("taqsit.sqlite"));
         taqsit::Database database(dbPath.toStdString());
         database.migrate();
+        if (!authenticateUser()) return 0;
         MainWindow window(database);
         window.show();
         return app.exec();
