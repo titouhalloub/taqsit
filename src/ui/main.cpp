@@ -60,7 +60,13 @@
 
 namespace {
 
-QString passwordDigest(const QString& password, const QByteArray& salt);
+QString passwordDigest(const QString& password, const QByteArray& salt) {
+    QByteArray digest = salt + password.toUtf8();
+    for (int i = 0; i < 120000; ++i) {
+        digest = QCryptographicHash::hash(digest + salt, QCryptographicHash::Sha256);
+    }
+    return QString::fromLatin1(digest.toHex());
+}
 
 QString statusText(const std::string& value) {
     if (value == "active") return QStringLiteral("نشط");
