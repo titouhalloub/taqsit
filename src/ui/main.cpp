@@ -300,7 +300,6 @@ private:
                 beneficiariesTable_->setItem(row, 4, new QTableWidgetItem(
                     statusText(item.status)));
             }
-            archiveButton_->setEnabled(false);
             contractsTable_->setRowCount(0);
             installmentsTable_->setRowCount(0);
         } catch (const std::exception& error) {
@@ -310,8 +309,6 @@ private:
 
     void refreshContracts() {
         const auto beneficiaryId = selectedId(beneficiariesTable_);
-        archiveButton_->setEnabled(beneficiaryId > 0 &&
-            beneficiariesTable_->item(beneficiariesTable_->currentRow(), 4)->text() == QStringLiteral("نشط"));
         contractsTable_->setRowCount(0);
         installmentsTable_->setRowCount(0);
         if (beneficiaryId <= 0) return;
@@ -1211,7 +1208,6 @@ private:
     QTableWidget* installmentsTable_ = nullptr;
     QTableWidget* obligationsTable_ = nullptr;
     QComboBox* obligationKind_ = nullptr;
-    QPushButton* archiveButton_ = nullptr;
     QLabel* dashboardLabel_ = nullptr;
     QLabel* obligationsSummary_ = nullptr;
 };
