@@ -1128,6 +1128,7 @@ private:
                 const QByteArray newSalt = QByteArray::number(QRandomGenerator::global()->generate64(), 16);
                 credentials.setValue(QStringLiteral("salt"), QString::fromLatin1(newSalt));
                 credentials.setValue(QStringLiteral("password_hash"), passwordDigest(newPass, newSalt));
+            }
             credentials.setValue(QStringLiteral("username"), username->text().trimmed());
             credentials.sync();
             if (credentials.status() != QSettings::NoError)
