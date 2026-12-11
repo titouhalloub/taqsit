@@ -980,12 +980,11 @@ private:
             [&document](QPrinter* targetPrinter) {
                 document.print(targetPrinter);
             });
-        connect(preview, &QPrintPreviewWidget::previewChanged, &preview,
+        connect(preview, &QPrintPreviewWidget::previewChanged, preview,
             [preview] { preview->updatePreview(); });
         connect(printButton, &QPushButton::clicked, &previewDialog, [&] {
             QPrintDialog printDialog(&printer, &previewDialog);
             printDialog.setWindowTitle(QStringLiteral("إعدادات الطباعة"));
-            printDialog.setOption(QAbstractPrintDialog::DontUseNativeDialog, true);
             if (printDialog.exec() != QDialog::Accepted) return;
             preview->updatePreview();
             document.print(&printer);
