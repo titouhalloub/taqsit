@@ -17,7 +17,9 @@
 #include <QGridLayout>
 #include <QPrinter>
 #include <QPrinterInfo>
-#include <QPrintPreviewDialog>
+#include <QPrintPreviewWidget>
+#include <QPrintDialog>
+#include <QAbstractPrintDialog>
 #include <QTextDocument>
 #include <QPageSize>
 #include <QPageLayout>
@@ -948,27 +950,56 @@ private:
         }
         printer.setPageSize(QPageSize(QPageSize::A4));
         printer.setPageMargins(QMarginsF(15, 16, 15, 16), QPageLayout::Millimeter);
-        // Show the document inside Taqsit before printing. The preview dialog
-        // also provides its own Print action, while keeping the selected printer.
-        QPrintPreviewDialog preview(&printer, this);
-        preview.setWindowTitle(title + QStringLiteral(" — معاينة قبل الطباعة"));
-        preview.setWindowState(preview.windowState() | Qt::WindowMaximized);
-
+        // Use an application-owned preview widget. QPrintPreviewDialog's
+        // built-in Print action may open the native Windows print dialog, whose
+        // preview pane reports that this legacy application has no preview.
         QTextDocument document;
         document.setDefaultFont(QFont(QStringLiteral("Arial"), 10));
         document.setPageSize(QPageSize(QPageSize::A4).size(QPageSize::Point));
         document.setDocumentMargin(12);
         document.setHtml(html);
 
-        connect(&preview, &QPrintPreviewDialog::paintRequested, &preview,
+        QDialog previewDialog(this);
+        previewDialog.setWindowTitle(title + QStringLiteral(" — معاينة قبل الطباعة"));
+        previewDialog.setLayoutDirection(Qt::RightToLeft);
+        previewDialog.resize(1050, 780);
+        auto* layout = new QVBoxLayout(&previewDialog);
+        auto* preview = new QPrintPreviewWidget(&printer, &previewDialog);
+        preview->setZoomMode(QPrintPreviewWidget::FitInView);
+        layout->addWidget(preview, 1);
+
+        auto* actions = new QHBoxLayout();
+        auto* printButton = new QPushButton(QStringLiteral("اختيار الطابعة والطباعة"), &previewDialog);
+        auto* closeButton = new QPushButton(QStringLiteral("إغلاق"), &previewDialog);
+        actions->addStretch();
+        actions->addWidget(printButton);
+        actions->addWidget(closeButton);
+        layout->addLayout(actions);
+
+        connect(preview, &QPrintPreviewWidget::paintRequested, &preview,
             [&document](QPrinter* targetPrinter) {
                 document.print(targetPrinter);
             });
-        preview.exec();
-
-        if (printer.printerState() == QPrinter::Error) {
-            QMessageBox::critical(this, QStringLiteral("فشلت الطباعة"), QStringLiteral("تعذر إرسال المستند إلى الطابعة."));
-        }
+        connect(preview, &QPrintPreviewWidget::previewChanged, &preview,
+            [preview] { preview->updatePreview(); });
+        connect(printButton, &QPushButton::clicked, &previewDialog, [&] {
+            QPrintDialog printDialog(&printer, &previewDialog);
+            printDialog.setWindowTitle(QStringLiteral("إعدادات الطباعة"));
+            printDialog.setOption(QAbstractPrintDialog::DontUseNativeDialog, true);
+            if (printDialog.exec() != QDialog::Accepted) return;
+            preview->updatePreview();
+            document.print(&printer);
+            if (printer.printerState() == QPrinter::Error) {
+                QMessageBox::critical(&previewDialog, QStringLiteral("فشلت الطباعة"),
+                    QStringLiteral("تعذر إرسال المستند إلى الطابعة."));
+            } else {
+                previewDialog.accept();
+            }
+        });
+        connect(closeButton, &QPushButton::clicked, &previewDialog, &QDialog::reject);
+        previewDialog.showMaximized();
+        preview->updatePreview();
+        previewDialog.exec();
     }
 
     void openReports() {
