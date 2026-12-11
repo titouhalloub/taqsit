@@ -926,13 +926,26 @@ private:
     }
 
     void printHtml(const QString& title, const QString& html) {
-        if (QPrinterInfo::availablePrinters().isEmpty()) {
-            QMessageBox::information(this, QStringLiteral("لا توجد طابعة مثبتة"),
-                QStringLiteral("لم يعثر البرنامج على طابعة في Windows. ثبّت طابعة فعلية أو طابعة افتراضية مثل Microsoft Print to PDF، ثم أعد المحاولة. يمكنك حالياً استخدام خيار تصدير PDF."));
+        // Always bind QPrinter to an actual Windows printer. A default-constructed
+        // QPrinter can be invalid/non-native when Windows has no default printer,
+        // even though one or more printers are installed.
+        const QList<QPrinterInfo> printers = QPrinterInfo::availablePrinters();
+        if (printers.isEmpty()) {
+            QMessageBox::warning(this, QStringLiteral("تعذر الوصول إلى الطابعات"),
+                QStringLiteral("لم تتمكن Qt من الحصول على قائمة الطابعات من Windows. تحقق من خدمة Print Spooler ثم أعد تشغيل التطبيق. يمكنك حالياً استخدام خيار تصدير PDF."));
             return;
         }
 
-        QPrinter printer(QPrinter::HighResolution);
+        QPrinterInfo selectedPrinter = QPrinterInfo::defaultPrinter();
+        if (selectedPrinter.isNull()) selectedPrinter = printers.first();
+
+        QPrinter printer(selectedPrinter, QPrinter::HighResolution);
+        if (!printer.isValid()) {
+            QMessageBox::critical(this, QStringLiteral("تعذر تهيئة الطابعة"),
+                QStringLiteral("عثر التطبيق على الطابعة «%1» لكنه لم يتمكن من تهيئتها. جرّب اختيار طابعة افتراضية في إعدادات Windows ثم أعد المحاولة.")
+                    .arg(selectedPrinter.printerName().toHtmlEscaped()));
+            return;
+        }
         printer.setPageSize(QPageSize(QPageSize::A4));
         printer.setPageMargins(QMarginsF(15, 16, 15, 16), QPageLayout::Millimeter);
         QPrintDialog dialog(&printer, this);
