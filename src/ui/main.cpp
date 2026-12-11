@@ -969,7 +969,7 @@ private:
                 "<table class='data'><thead><tr><th>رقم الوصل</th><th>التاريخ</th><th>المستفيد</th>"
                 "<th>العقد</th><th>المبلغ</th><th>الحالة</th></tr></thead><tbody>%7%8</tbody></table>"
                 "<div class='footer'>هذا التقرير مستخرج من السجل المحلي لتطبيق تقسيط. "
-                "المبالغ بالدينار الجزائري (دج).</div></body></html>")
+                "المبالغ بالدينار الجزائري (دج). &nbsp; | &nbsp; تطوير: Reda Halloub — titouhalloub@gmail.com</div></body></html>")
                 .arg(period.toHtmlEscaped(),
                      status->currentText().toHtmlEscaped(),
                      QDate::currentDate().toString("dd/MM/yyyy"),
