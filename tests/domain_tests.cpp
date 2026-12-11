@@ -1,6 +1,7 @@
 #include "domain/date.h"
 #include "domain/installment_schedule.h"
 #include "domain/money.h"
+#include "domain/interest.h"
 #include "domain/shortfall_treatment.h"
 #include "application/payment_service.h"
 #include "application/master_data_service.h"
@@ -17,6 +18,15 @@
 using namespace taqsit;
 
 int main() {
+    // Interest uses integer basis points and half-up DZD rounding.
+    assert(calculateInstallmentInterest(Money(100000), 1000) == Money(10000));
+    assert(calculateInstallmentInterest(Money(101), 5000) == Money(51));
+    assert(calculateInstallmentSalePrice(Money(25000), 1250) == Money(28125));
+    bool interestRejected = false;
+    try { (void)calculateInstallmentInterest(Money(1000), -1); }
+    catch (const std::invalid_argument&) { interestRejected = true; }
+    assert(interestRejected);
+
     // Exact split.
     auto exact = buildInstallmentSchedule(Money(30000), 3, Date{2027, 1, 15});
     assert(exact.size() == 3);
