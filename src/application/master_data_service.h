@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include <vector>
 
 namespace taqsit {
 
@@ -31,6 +32,12 @@ struct BeneficiaryListItem {
     std::string status;
 };
 
+struct ContractItemInput {
+    std::string description;
+    Money originalPrice;
+    std::int32_t interestRateBasisPoints = 0;
+};
+
 struct NewContract {
     std::int64_t beneficiaryId;
     std::string itemDescription;
@@ -38,6 +45,7 @@ struct NewContract {
     Money downPayment;
     int installmentCount;
     Date firstDueDate;
+    std::vector<ContractItemInput> items;
 };
 
 struct ContractListItem {
