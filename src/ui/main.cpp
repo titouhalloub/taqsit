@@ -453,6 +453,7 @@ private:
             items->item(row, 3)->setFlags(items->item(row, 3)->flags() & ~Qt::ItemIsEditable);
         };
         const auto recalculate = [items, totalLabel] {
+            const QSignalBlocker blocker(items);
             std::int64_t total = 0;
             for (int row = 0; row < items->rowCount(); ++row) {
                 bool priceOk = false, rateOk = false;
