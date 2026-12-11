@@ -2,6 +2,7 @@
 #include "domain/installment_schedule.h"
 #include "domain/money.h"
 #include "domain/interest.h"
+#include "domain/additional_payment.h"
 #include "domain/shortfall_treatment.h"
 #include "application/payment_service.h"
 #include "application/master_data_service.h"
@@ -26,6 +27,16 @@ int main() {
     try { (void)calculateInstallmentInterest(Money(1000), -1); }
     catch (const std::invalid_argument&) { interestRejected = true; }
     assert(interestRejected);
+
+    // Additional payments are spread evenly with stable DZD remainder handling.
+    const auto extraSplit = distributeAdditionalPayment(Money(100), {Money(1000), Money(1000), Money(1000)});
+    assert(extraSplit.size() == 3 && extraSplit[0] == Money(34) && extraSplit[1] == Money(33) && extraSplit[2] == Money(33));
+    const auto cappedSplit = distributeAdditionalPayment(Money(50), {Money(5), Money(100), Money(100)});
+    assert(cappedSplit[0] == Money(5) && cappedSplit[1] == Money(23) && cappedSplit[2] == Money(22));
+    bool extraRejected = false;
+    try { (void)distributeAdditionalPayment(Money(101), {Money(50), Money(50)}); }
+    catch (const std::invalid_argument&) { extraRejected = true; }
+    assert(extraRejected);
 
     // Exact split.
     auto exact = buildInstallmentSchedule(Money(30000), 3, Date{2027, 1, 15});
