@@ -1,5 +1,6 @@
 #include "application/master_data_service.h"
 #include "application/payment_service.h"
+#include "application/additional_payment_service.h"
 #include "domain/shortfall_treatment.h"
 #include "domain/interest.h"
 #include "storage/database.h"
@@ -159,6 +160,7 @@ public:
         archiveButton_ = new QPushButton(QStringLiteral("أرشفة المستفيد"));
         auto* addContractButton = new QPushButton(QStringLiteral("إنشاء عقد"));
         auto* postPaymentButton = new QPushButton(QStringLiteral("تسجيل دفعة للقسط المحدد"));
+        auto* extraPaymentButton = new QPushButton(QStringLiteral("دفعة إضافية للعقد"));
         auto* paymentHistoryButton = new QPushButton(QStringLiteral("سجل الدفعات وتصحيحها"));
         auto* reportsButton = new QPushButton(QStringLiteral("التقارير والطباعة"));
         auto* backupButton = new QPushButton(QStringLiteral("نسخ احتياطي / استعادة"));
@@ -168,6 +170,7 @@ public:
         beneficiaryActions->addWidget(archiveButton_);
         beneficiaryActions->addWidget(addContractButton);
         beneficiaryActions->addWidget(postPaymentButton);
+        beneficiaryActions->addWidget(extraPaymentButton);
         beneficiaryActions->addWidget(paymentHistoryButton);
         root->addLayout(beneficiaryActions);
         auto* adminActions = new QHBoxLayout;
@@ -237,6 +240,7 @@ public:
         connect(archiveButton_, &QPushButton::clicked, this, [this] { archiveBeneficiary(); });
         connect(addContractButton, &QPushButton::clicked, this, [this] { addContract(); });
         connect(postPaymentButton, &QPushButton::clicked, this, [this] { postInstallmentPayment(); });
+        connect(extraPaymentButton, &QPushButton::clicked, this, [this] { postAdditionalPayment(); });
         connect(paymentHistoryButton, &QPushButton::clicked, this, [this] { openPaymentHistory(); });
         connect(reportsButton, &QPushButton::clicked, this, [this] { openReports(); });
         connect(backupButton, &QPushButton::clicked, this, [this] { manageBackup(); });
@@ -1093,6 +1097,54 @@ private:
             database_.execute("INSERT INTO settings(key,value,updated_at) VALUES('default_interest_rate_basis_points','" + std::to_string(basisPoints) + "',CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP;");
             QMessageBox::information(this, QStringLiteral("تم الحفظ"), QStringLiteral("تم تحديث الإعدادات. لن تتأثر العقود السابقة."));
         } catch (const std::exception& error) { showError(QStringLiteral("تعذر حفظ الإعدادات"), error); }
+    }
+
+    void postAdditionalPayment() {
+        const auto contractId = selectedId(contractsTable_);
+        if (contractId <= 0) {
+            QMessageBox::information(this, QStringLiteral("اختر عقداً"), QStringLiteral("حدد العقد الذي تريد تسجيل الدفعة الإضافية له."));
+            return;
+        }
+        QDialog dialog(this);
+        dialog.setWindowTitle(QStringLiteral("تسجيل دفعة إضافية"));
+        dialog.setLayoutDirection(Qt::RightToLeft);
+        auto* form = new QFormLayout(&dialog);
+        auto* receipt = new QLineEdit(QStringLiteral("EXTRA-") + QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-hhmmss")), &dialog);
+        auto* amount = new QLineEdit(&dialog);
+        auto* paidAt = new QDateEdit(QDate::currentDate(), &dialog);
+        paidAt->setCalendarPopup(true);
+        paidAt->setDisplayFormat(QStringLiteral("yyyy-MM-dd"));
+        auto* method = new QComboBox(&dialog);
+        method->addItem(QStringLiteral("نقداً"), QStringLiteral("cash"));
+        method->addItem(QStringLiteral("تحويل بنكي"), QStringLiteral("bank_transfer"));
+        method->addItem(QStringLiteral("بطاقة"), QStringLiteral("card"));
+        auto* treatment = new QComboBox(&dialog);
+        treatment->addItem(QStringLiteral("تخفيض الأقساط المتبقية بالتساوي"), static_cast<int>(taqsit::AdditionalPaymentTreatment::ReduceInstallments));
+        treatment->addItem(QStringLiteral("تخفيض الرصيد الإجمالي فقط دون تغيير الأقساط"), static_cast<int>(taqsit::AdditionalPaymentTreatment::ReduceContractBalanceOnly));
+        auto* notes = new QLineEdit(&dialog);
+        form->addRow(QStringLiteral("رقم وصل الدفعة"), receipt);
+        form->addRow(QStringLiteral("المبلغ (دج) *"), amount);
+        form->addRow(QStringLiteral("التاريخ"), paidAt);
+        form->addRow(QStringLiteral("طريقة الدفع"), method);
+        form->addRow(QStringLiteral("طريقة تأثير الدفعة"), treatment);
+        form->addRow(QStringLiteral("ملاحظات"), notes);
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+        form->addRow(buttons);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        if (dialog.exec() != QDialog::Accepted) return;
+        try {
+            const auto value = readAmount(amount, QStringLiteral("مبلغ الدفعة الإضافية"));
+            taqsit::AdditionalPaymentService service(database_);
+            const auto id = service.post({contractId, receipt->text().trimmed().toStdString(),
+                paidAt->date().toString(Qt::ISODate).toStdString(), taqsit::Money(value),
+                method->currentData().toString().toStdString(), notes->text().trimmed().toStdString(),
+                static_cast<taqsit::AdditionalPaymentTreatment>(treatment->currentData().toInt())});
+            refreshInstallments();
+            refreshDashboard();
+            QMessageBox::information(this, QStringLiteral("تم تسجيل الدفعة الإضافية"),
+                QStringLiteral("رقم العملية: ") + QString::number(id));
+        } catch (const std::exception& error) { showError(QStringLiteral("تعذر تسجيل الدفعة الإضافية"), error); }
     }
 
     void showAbout() {
