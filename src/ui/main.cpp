@@ -976,7 +976,7 @@ private:
         actions->addWidget(closeButton);
         layout->addLayout(actions);
 
-        connect(preview, &QPrintPreviewWidget::paintRequested, &preview,
+        connect(preview, &QPrintPreviewWidget::paintRequested, preview,
             [&document](QPrinter* targetPrinter) {
                 document.print(targetPrinter);
             });
