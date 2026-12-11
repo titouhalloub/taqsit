@@ -16,6 +16,7 @@
 #include <QFileDialog>
 #include <QGridLayout>
 #include <QPrinter>
+#include <QPrinterInfo>
 #include <QPrintDialog>
 #include <QTextDocument>
 #include <QPageSize>
@@ -925,6 +926,12 @@ private:
     }
 
     void printHtml(const QString& title, const QString& html) {
+        if (QPrinterInfo::availablePrinters().isEmpty()) {
+            QMessageBox::information(this, QStringLiteral("لا توجد طابعة مثبتة"),
+                QStringLiteral("لم يعثر البرنامج على طابعة في Windows. ثبّت طابعة فعلية أو طابعة افتراضية مثل Microsoft Print to PDF، ثم أعد المحاولة. يمكنك حالياً استخدام خيار تصدير PDF."));
+            return;
+        }
+
         QPrinter printer(QPrinter::HighResolution);
         printer.setPageSize(QPageSize(QPageSize::A4));
         printer.setPageMargins(QMarginsF(15, 16, 15, 16), QPageLayout::Millimeter);
