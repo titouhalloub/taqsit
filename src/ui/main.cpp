@@ -35,6 +35,8 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QDoubleSpinBox>
+#include <QSignalBlocker>
 #include <QStandardPaths>
 #include <QTableWidget>
 #include <QTableWidgetItem>
@@ -424,6 +426,7 @@ private:
         layout->addWidget(buttons);
         const auto defaultRate = database_.scalarInt("SELECT CAST(COALESCE((SELECT value FROM settings WHERE key='default_interest_rate_basis_points'),'0') AS INTEGER);");
         const auto addRow = [items, defaultRate] {
+            const QSignalBlocker blocker(items);
             const int row = items->rowCount();
             items->insertRow(row);
             items->setItem(row, 0, new QTableWidgetItem());
@@ -1056,10 +1059,16 @@ private:
         dialog.setLayoutDirection(Qt::RightToLeft);
         auto* form = new QFormLayout(&dialog);
         auto* limit = new QSpinBox(&dialog);
+        auto* interestRate = new QDoubleSpinBox(&dialog);
+        interestRate->setRange(0.0, 1000.0);
+        interestRate->setDecimals(2);
+        interestRate->setSuffix(QStringLiteral(" %"));
+        interestRate->setValue(database_.scalarInt("SELECT CAST(COALESCE((SELECT value FROM settings WHERE key='default_interest_rate_basis_points'),'0') AS INTEGER);") / 100.0);
         limit->setRange(1, 1000000);
         limit->setValue(static_cast<int>(database_.scalarInt(
             "SELECT CAST(COALESCE((SELECT value FROM settings WHERE key='active_beneficiary_limit'),'1000') AS INTEGER);")));
         form->addRow(QStringLiteral("الحد الأقصى للمستفيدين النشطين"), limit);
+        form->addRow(QStringLiteral("نسبة فائدة التقسيط الافتراضية"), interestRate);
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
         form->addRow(buttons);
         connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
@@ -1067,7 +1076,9 @@ private:
         if (dialog.exec() != QDialog::Accepted) return;
         try {
             beneficiaries_.setActiveLimit(limit->value());
-            QMessageBox::information(this, QStringLiteral("تم الحفظ"), QStringLiteral("تم تحديث الحد. لن تتأثر السجلات الحالية."));
+            const auto basisPoints = static_cast<int>(std::llround(interestRate->value() * 100.0));
+            database_.execute("INSERT INTO settings(key,value,updated_at) VALUES('default_interest_rate_basis_points','" + std::to_string(basisPoints) + "',CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP;");
+            QMessageBox::information(this, QStringLiteral("تم الحفظ"), QStringLiteral("تم تحديث الإعدادات. لن تتأثر العقود السابقة."));
         } catch (const std::exception& error) { showError(QStringLiteral("تعذر حفظ الإعدادات"), error); }
     }
 
