@@ -204,6 +204,11 @@ ContractRecord ContractService::create(const NewContract& request) {
             line.integer(5, item.interestRateBasisPoints); line.integer(6, interest.dinars());
             line.integer(7, salePrice.dinars()); line.done();
         }
+        if (request.items.empty()) {
+            Stmt legacy(db, "INSERT INTO contract_items(contract_id,line_number,description,original_price_dzd,interest_rate_basis_points,interest_amount_dzd,sale_price_dzd,is_legacy) VALUES(?,1,?,?,0,0,?,1)");
+            legacy.integer(1, nextId); legacy.text(2, itemDescription);
+            legacy.integer(3, contractTotal.dinars()); legacy.integer(4, contractTotal.dinars()); legacy.done();
+        }
         for(const auto& item:schedule) {
             Stmt installment(db,"INSERT INTO installments(contract_id,sequence_number,due_date,scheduled_amount_dzd,status) VALUES(?,?,?,?,?)");
             installment.integer(1,nextId); installment.integer(2,item.sequenceNumber);
