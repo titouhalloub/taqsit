@@ -131,7 +131,7 @@ int main() {
     Database database(":memory:");
     database.migrate();
     database.migrate();
-    assert(database.scalarInt("PRAGMA user_version;") == 3);
+    assert(database.scalarInt("PRAGMA user_version;") == 4);
     assert(database.scalarInt("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';") == 13);
 
     database.execute("INSERT INTO beneficiaries(id, beneficiary_number, full_name, registered_at) VALUES (1, 'B-001', 'Test One', '2027-01-01');");
