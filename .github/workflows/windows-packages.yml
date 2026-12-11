@@ -62,7 +62,7 @@ jobs:
           gcc -O2 -DSQLITE_THREADSAFE=1 -c (Join-Path $sourceDir.FullName "sqlite3.c") -o $object
           if ($LASTEXITCODE -ne 0) { throw "Compiling SQLite3 failed with exit code $LASTEXITCODE." }
           ar rcs $library $object
-          if ($LASTEXITCODE -ne 0) { throw "Creating the SQLite3 static library failed with exit code $LASTEXITCODE." }
+          if ($LASTEXITCODE -ne 0) { throw "Creating the MinGW SQLite3 static library failed with exit code $LASTEXITCODE." }
 
           if (-not (Test-Path (Join-Path $native "sqlite3.h")) -or -not (Test-Path $library)) {
             throw "SQLite3 headers or MinGW library were not created."
@@ -103,6 +103,16 @@ jobs:
           $platformDir = Join-Path $dist "platforms"
           New-Item -ItemType Directory -Force -Path $platformDir | Out-Null
           Copy-Item $platformSource (Join-Path $platformDir "qwindows.dll") -Force
+
+          # QPrinterInfo needs the Windows PrintSupport plugin at runtime
+          # to enumerate printers through the Windows printing subsystem.
+          $printSupportSource = Join-Path $env:QT_ROOT_DIR "plugins/printsupport/windowsprintersupport.dll"
+          if (-not (Test-Path $printSupportSource)) {
+            throw "Qt Windows PrintSupport plugin missing at $printSupportSource. Installed PrintSupport files: $((Get-ChildItem (Join-Path $env:QT_ROOT_DIR 'plugins/printsupport') -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName) -join '; ')"
+          }
+          $printSupportDir = Join-Path $dist "printsupport"
+          New-Item -ItemType Directory -Force -Path $printSupportDir | Out-Null
+          Copy-Item $printSupportSource (Join-Path $printSupportDir "windowsprintersupport.dll") -Force
 
           # Include optional image-format plugins when installed.
           $imageFormats = Join-Path $env:QT_ROOT_DIR "plugins/imageformats"
