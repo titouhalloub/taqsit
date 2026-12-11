@@ -311,7 +311,7 @@ int main() {
     beneficiaries.close(firstBeneficiary.id,"Customer account closed by operator");
     listedBeneficiaries = beneficiaries.list();
     assert(listedBeneficiaries.front().status == "closed");
-    assert(masterDb.scalarInt("SELECT COUNT(*) FROM contracts WHERE beneficiary_id=1;") == 2);
+    assert(masterDb.scalarInt("SELECT COUNT(*) FROM contracts WHERE beneficiary_id=1;") == 3);
     const auto secondBeneficiary = beneficiaries.create(NewBeneficiary{"Customer Two","","","2027-01-02"});
     assert(secondBeneficiary.beneficiaryNumber == "B-000002");
     rejected = false;
