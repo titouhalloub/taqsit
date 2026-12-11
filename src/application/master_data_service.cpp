@@ -245,7 +245,9 @@ std::vector<InstallmentListItem> ContractService::listInstallments(std::int64_t 
     Stmt query(database_.handle(),
         "SELECT i.id, i.sequence_number, i.due_date, "
         "i.scheduled_amount_dzd + COALESCE((SELECT SUM(a.amount_dzd) FROM installment_adjustments a "
-        "WHERE a.installment_id=i.id AND a.status='active' AND a.amount_dzd<0),0), "
+        "WHERE a.installment_id=i.id AND a.status='active' AND a.amount_dzd<0),0) - "
+        "COALESCE((SELECT SUM(x.amount_dzd) FROM additional_payment_allocations x JOIN additional_payments p ON p.id=x.additional_payment_id "
+        "WHERE x.installment_id=i.id AND p.status='posted'),0), "
         "i.paid_amount_dzd, i.status FROM installments i WHERE i.contract_id=? ORDER BY i.sequence_number"
         );
     query.integer(1, contractId);
