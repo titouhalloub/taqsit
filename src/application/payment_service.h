@@ -33,6 +33,16 @@ struct ObligationSettlementRequest {
     std::string notes;
 };
 
+struct PaymentListItem {
+    std::int64_t id;
+    std::string receiptNumber;
+    std::string paidAt;
+    std::string beneficiaryName;
+    std::string contractNumber;
+    Money amount;
+    std::string status;
+};
+
 struct ObligationListItem {
     std::int64_t id;
     std::int64_t contractId;
@@ -64,10 +74,15 @@ public:
     InstallmentPaymentResult postInstallmentPayment(const InstallmentPaymentRequest& request);
 
     std::vector<ObligationListItem> listObligations(ObligationKind kind) const;
+    std::vector<PaymentListItem> listPayments() const;
 
     // Deferred debts and arrears can be settled through multiple payments.
     ObligationSettlementResult postObligationSettlement(
         ObligationKind kind, const ObligationSettlementRequest& request);
+
+    // Reverses a posted payment without deleting its original financial record.
+    // A non-empty reason is mandatory; dependent settlements must be reversed first.
+    void reversePayment(std::int64_t paymentId, const std::string& reason);
 
 private:
     Database& database_;

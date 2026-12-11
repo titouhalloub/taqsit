@@ -1,0 +1,146 @@
+name: Windows desktop packages
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [develop]
+  push:
+    branches: [develop]
+    tags:
+      - "v*"
+
+concurrency:
+  group: windows-packages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    name: Windows ${{ matrix.arch }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: win32_mingw81
+            mingw_tool: qt.tools.win32_mingw810
+            artifact: taqsit-windows-x86
+          - arch: win64_mingw81
+            mingw_tool: qt.tools.win64_mingw810
+            artifact: taqsit-windows-x64
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Qt 5.15.2 and MinGW 8.1
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "5.15.2"
+          host: windows
+          target: desktop
+          arch: ${{ matrix.arch }}
+          tools: "tools_mingw,${{ matrix.mingw_tool }}"
+
+      - name: Build SQLite3 for the selected MinGW architecture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $archive = Join-Path $env:RUNNER_TEMP "sqlite-amalgamation.zip"
+          $extract = Join-Path $env:RUNNER_TEMP "sqlite-amalgamation"
+          $native = Join-Path $env:GITHUB_WORKSPACE "sqlite-native"
+
+          Invoke-WebRequest -Uri "https://www.sqlite.org/2025/sqlite-amalgamation-3500400.zip" -OutFile $archive
+          Expand-Archive -Path $archive -DestinationPath $extract -Force
+          $sourceDir = Get-ChildItem -Path $extract -Directory | Select-Object -First 1
+          if (-not $sourceDir) { throw "SQLite amalgamation archive did not contain a source directory." }
+
+          New-Item -ItemType Directory -Force -Path $native | Out-Null
+          Copy-Item (Join-Path $sourceDir.FullName "sqlite3.h") $native
+          $object = Join-Path $native "sqlite3.o"
+          $library = Join-Path $native "libsqlite3.a"
+
+          gcc -O2 -DSQLITE_THREADSAFE=1 -c (Join-Path $sourceDir.FullName "sqlite3.c") -o $object
+          if ($LASTEXITCODE -ne 0) { throw "Compiling SQLite3 failed with exit code $LASTEXITCODE." }
+          ar rcs $library $object
+          if ($LASTEXITCODE -ne 0) { throw "Creating the SQLite3 static library failed with exit code $LASTEXITCODE." }
+
+          if (-not (Test-Path (Join-Path $native "sqlite3.h")) -or -not (Test-Path $library)) {
+            throw "SQLite3 headers or MinGW library were not created."
+          }
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release -DTAQSIT_BUILD_TESTS=ON -DTAQSIT_BUILD_DESKTOP_UI=ON "-DSQLite3_INCLUDE_DIR=$env:GITHUB_WORKSPACE/sqlite-native" "-DSQLite3_LIBRARY=$env:GITHUB_WORKSPACE/sqlite-native/libsqlite3.a"
+
+      - name: Build
+        run: cmake --build build --parallel 2
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Collect Qt runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dist = Join-Path $env:GITHUB_WORKSPACE "dist"
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+
+          # Deploy the runtime deterministically. windeployqt exits with
+          # "Unable to find the platform plugin" on the hosted MinGW image,
+          # so do not make packaging depend on its plugin discovery.
+          $qtBin = Join-Path $env:QT_ROOT_DIR "bin"
+          $qtLibraries = Get-ChildItem -Path $qtBin -Filter "Qt5*.dll" -File
+          if (-not $qtLibraries) { throw "No Qt5 runtime DLLs found in $qtBin" }
+          foreach ($dll in $qtLibraries) {
+            Copy-Item $dll.FullName $dist -Force
+          }
+
+          $platformSource = Join-Path $env:QT_ROOT_DIR "plugins/platforms/qwindows.dll"
+          if (-not (Test-Path $platformSource)) {
+            throw "Qt Windows platform plugin missing at $platformSource. Installed plugin files: $((Get-ChildItem (Join-Path $env:QT_ROOT_DIR 'plugins') -Recurse -ErrorAction SilentlyContinue | Select-Object -First 30 -ExpandProperty FullName) -join '; ')"
+          }
+          $platformDir = Join-Path $dist "platforms"
+          New-Item -ItemType Directory -Force -Path $platformDir | Out-Null
+          Copy-Item $platformSource (Join-Path $platformDir "qwindows.dll") -Force
+
+          # Include optional image-format plugins when installed.
+          $imageFormats = Join-Path $env:QT_ROOT_DIR "plugins/imageformats"
+          if (Test-Path $imageFormats) {
+            Copy-Item $imageFormats (Join-Path $dist "imageformats") -Recurse -Force
+          }
+
+          # Bundle the MinGW runtime used to link this architecture.
+          $compiler = (Get-Command g++.exe -ErrorAction Stop).Source
+          $mingwBin = Split-Path $compiler -Parent
+          foreach ($pattern in @("libgcc_s_*.dll", "libstdc++-6.dll", "libwinpthread-1.dll")) {
+            Get-ChildItem -Path $mingwBin -Filter $pattern -File -ErrorAction SilentlyContinue |
+              ForEach-Object { Copy-Item $_.FullName $dist -Force }
+          }
+
+          @"
+          [Paths]
+          Plugins=.
+          "@ | Set-Content -Path (Join-Path $dist "qt.conf") -Encoding ASCII
+
+          # windeployqt used to copy the application executable as part of deployment.
+          # The manual runtime collection must preserve that packaging step explicitly.
+          $executable = Join-Path $env:GITHUB_WORKSPACE "build/taqsit_desktop.exe"
+          if (-not (Test-Path $executable)) { throw "Desktop executable missing at $executable" }
+          Copy-Item $executable (Join-Path $dist "taqsit_desktop.exe") -Force
+
+          Copy-Item README.md (Join-Path $dist "README.md")
+          Copy-Item docs/accounting-rules.md (Join-Path $dist "accounting-rules.md")
+          New-Item -ItemType Directory -Force -Path (Join-Path $dist "assets") | Out-Null
+          Copy-Item assets/taqsit-logo.svg (Join-Path $dist "assets/taqsit-logo.svg")
+
+      - name: Package
+        shell: pwsh
+        run: Compress-Archive -Path dist/* -DestinationPath "${{ matrix.artifact }}.zip" -Force
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}.zip
+          if-no-files-found: error

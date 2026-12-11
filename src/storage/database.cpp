@@ -2,6 +2,8 @@
 
 #include <stdexcept>
 #include <string>
+#include <cstdio>
+#include <chrono>
 
 namespace taqsit {
 namespace {
@@ -229,6 +231,60 @@ CREATE TRIGGER validate_installment_adjustment_insert BEFORE INSERT ON installme
   END;
 END;
 )SQL";
+const char* kMigration3 = R"SQL(
+CREATE TABLE payment_reversals (
+    id INTEGER PRIMARY KEY,
+    payment_id INTEGER NOT NULL UNIQUE REFERENCES payments(id),
+    reason TEXT NOT NULL CHECK(length(trim(reason)) > 0),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_payment_reversals_payment ON payment_reversals(payment_id);
+)SQL";
+
+const char* kMigration4 = R"SQL(
+CREATE TABLE contract_items (
+    id INTEGER PRIMARY KEY,
+    contract_id INTEGER NOT NULL REFERENCES contracts(id),
+    line_number INTEGER NOT NULL CHECK(line_number > 0),
+    description TEXT NOT NULL CHECK(length(trim(description)) > 0),
+    original_price_dzd INTEGER NOT NULL CHECK(original_price_dzd >= 0),
+    interest_rate_basis_points INTEGER NOT NULL CHECK(interest_rate_basis_points >= 0),
+    interest_amount_dzd INTEGER NOT NULL CHECK(interest_amount_dzd >= 0),
+    sale_price_dzd INTEGER NOT NULL CHECK(sale_price_dzd = original_price_dzd + interest_amount_dzd),
+    is_legacy INTEGER NOT NULL DEFAULT 0 CHECK(is_legacy IN (0,1)),
+    UNIQUE(contract_id, line_number)
+);
+INSERT INTO contract_items(contract_id,line_number,description,original_price_dzd,
+    interest_rate_basis_points,interest_amount_dzd,sale_price_dzd,is_legacy)
+SELECT id,1,item_description,total_price_dzd,0,0,total_price_dzd,1 FROM contracts;
+CREATE INDEX idx_contract_items_contract ON contract_items(contract_id,line_number);
+
+CREATE TABLE additional_payments (
+    id INTEGER PRIMARY KEY,
+    receipt_number TEXT NOT NULL UNIQUE,
+    contract_id INTEGER NOT NULL REFERENCES contracts(id),
+    paid_at TEXT NOT NULL,
+    amount_dzd INTEGER NOT NULL CHECK(amount_dzd > 0),
+    payment_method TEXT NOT NULL DEFAULT 'cash',
+    notes TEXT,
+    treatment TEXT NOT NULL CHECK(treatment IN ('reduce_installments','reduce_contract_balance_only')),
+    status TEXT NOT NULL DEFAULT 'posted' CHECK(status IN ('posted','reversed')),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_additional_payments_contract_date ON additional_payments(contract_id,paid_at);
+
+CREATE TABLE additional_payment_allocations (
+    id INTEGER PRIMARY KEY,
+    additional_payment_id INTEGER NOT NULL REFERENCES additional_payments(id),
+    installment_id INTEGER NOT NULL REFERENCES installments(id),
+    amount_dzd INTEGER NOT NULL CHECK(amount_dzd > 0),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_additional_payment_allocations_installment ON additional_payment_allocations(installment_id);
+INSERT INTO settings(key,value) VALUES('default_interest_rate_basis_points','0')
+    ON CONFLICT(key) DO NOTHING;
+)SQL";
+
 std::string errorMessage(sqlite3* db, const std::string& prefix) {
     return prefix + ": " + (db ? sqlite3_errmsg(db) : "SQLite unavailable");
 }
@@ -278,7 +334,7 @@ std::int64_t Database::scalarInt(const std::string& sql) const {
 
 void Database::migrate() {
     auto version = scalarInt("PRAGMA user_version;");
-    if (version > 2) throw std::runtime_error("Database schema is newer than this Taqsit build");
+    if (version > 4) throw std::runtime_error("Database schema is newer than this Taqsit build");
     if (version == 0) {
         execute("BEGIN IMMEDIATE;");
         try {
@@ -301,6 +357,156 @@ void Database::migrate() {
             try { execute("ROLLBACK;"); } catch (...) {}
             throw;
         }
+    }
+    if (version < 3) {
+        execute("BEGIN IMMEDIATE;");
+        try {
+            execute(kMigration3);
+            execute("PRAGMA user_version = 3;");
+            execute("COMMIT;");
+        } catch (...) {
+            try { execute("ROLLBACK;"); } catch (...) {}
+            throw;
+        }
+    }
+    if (version < 4) {
+        execute("BEGIN IMMEDIATE;");
+        try {
+            execute(kMigration4);
+            execute("PRAGMA user_version = 4;");
+            execute("COMMIT;");
+        } catch (...) {
+            try { execute("ROLLBACK;"); } catch (...) {}
+            throw;
+        }
+    }
+}
+
+
+namespace {
+void copyDatabase(sqlite3* destination, sqlite3* source) {
+    sqlite3_backup* backup = sqlite3_backup_init(destination, "main", source, "main");
+    if (!backup) throw std::runtime_error(std::string("Cannot initialize SQLite backup: ") + sqlite3_errmsg(destination));
+    int rc = SQLITE_OK;
+    do {
+        rc = sqlite3_backup_step(backup, -1);
+        if (rc == SQLITE_BUSY || rc == SQLITE_LOCKED) sqlite3_sleep(50);
+    } while (rc == SQLITE_BUSY || rc == SQLITE_LOCKED);
+    const int finish = sqlite3_backup_finish(backup);
+    if (rc != SQLITE_DONE || finish != SQLITE_OK)
+        throw std::runtime_error(std::string("SQLite backup failed: ") + sqlite3_errmsg(destination));
+}
+
+void validateOpenDatabase(sqlite3* db) {
+    sqlite3_stmt* check = nullptr;
+    if (sqlite3_prepare_v2(db, "PRAGMA integrity_check;", -1, &check, nullptr) != SQLITE_OK)
+        throw std::runtime_error("Backup integrity check could not be prepared");
+    const int step = sqlite3_step(check);
+    const auto* value = step == SQLITE_ROW ? sqlite3_column_text(check, 0) : nullptr;
+    const bool valid = value && std::string(reinterpret_cast<const char*>(value)) == "ok";
+    sqlite3_finalize(check);
+    if (!valid) throw std::runtime_error("Backup failed SQLite integrity_check");
+
+    if (sqlite3_prepare_v2(db, "PRAGMA foreign_key_check;", -1, &check, nullptr) != SQLITE_OK)
+        throw std::runtime_error("Backup foreign-key check could not be prepared");
+    const int foreignKeyStep = sqlite3_step(check);
+    sqlite3_finalize(check);
+    if (foreignKeyStep != SQLITE_DONE)
+        throw std::runtime_error("Backup contains broken foreign-key references");
+
+    if (sqlite3_prepare_v2(db, "PRAGMA user_version;", -1, &check, nullptr) != SQLITE_OK)
+        throw std::runtime_error("Backup schema version could not be read");
+    const int versionStep = sqlite3_step(check);
+    const auto version = versionStep == SQLITE_ROW ? sqlite3_column_int(check, 0) : -1;
+    sqlite3_finalize(check);
+    if (version < 1 || version > 4)
+        throw std::runtime_error("Backup schema version is unsupported");
+
+    if (sqlite3_prepare_v2(db,
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN "
+        "('app_meta','settings','beneficiaries','contracts','installments','payments',"
+        "'shortfall_events','deferred_debts','arrears','payment_allocations','audit_log',"
+        "'installment_adjustments','payment_reversals','contract_items','additional_payments','additional_payment_allocations');",
+        -1, &check, nullptr) != SQLITE_OK)
+        throw std::runtime_error("Backup table validation could not be prepared");
+    const int tableStep = sqlite3_step(check);
+    const auto tableCount = tableStep == SQLITE_ROW ? sqlite3_column_int(check, 0) : 0;
+    sqlite3_finalize(check);
+    const int expectedTables = version == 1 ? 11 : (version == 2 ? 12 : (version == 3 ? 13 : 16));
+    if (tableCount != expectedTables) throw std::runtime_error("Backup does not contain the complete Taqsit schema for its version");
+}
+} // namespace
+
+void Database::validateBackup(const std::string& path) {
+    if (path.empty()) throw std::invalid_argument("Backup path is required");
+    sqlite3* source = nullptr;
+    if (sqlite3_open_v2(path.c_str(), &source, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nullptr) != SQLITE_OK) {
+        const std::string message = source ? sqlite3_errmsg(source) : "SQLite unavailable";
+        if (source) sqlite3_close(source);
+        throw std::runtime_error("Cannot open backup: " + message);
+    }
+    try {
+        validateOpenDatabase(source);
+        sqlite3_close(source);
+    } catch (...) {
+        sqlite3_close(source);
+        throw;
+    }
+}
+
+void Database::backupTo(const std::string& path) const {
+    if (path.empty()) throw std::invalid_argument("Backup path is required");
+    sqlite3* destination = nullptr;
+    if (sqlite3_open_v2(path.c_str(), &destination,
+        SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nullptr) != SQLITE_OK) {
+        const std::string message = destination ? sqlite3_errmsg(destination) : "SQLite unavailable";
+        if (destination) sqlite3_close(destination);
+        throw std::runtime_error("Cannot create backup: " + message);
+    }
+    try {
+        copyDatabase(destination, db_);
+        sqlite3_close(destination);
+        destination = nullptr;
+        validateBackup(path);
+    } catch (...) {
+        if (destination) sqlite3_close(destination);
+        throw;
+    }
+}
+
+void Database::restoreFrom(const std::string& path) {
+    validateBackup(path);
+    const auto suffix = std::to_string(
+        std::chrono::high_resolution_clock::now().time_since_epoch().count());
+    const std::string safetyPath = path + ".taqsit-restore-safety-" + suffix;
+    backupTo(safetyPath);
+
+    sqlite3* source = nullptr;
+    if (sqlite3_open_v2(path.c_str(), &source, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nullptr) != SQLITE_OK) {
+        const std::string message = source ? sqlite3_errmsg(source) : "SQLite unavailable";
+        if (source) sqlite3_close(source);
+        std::remove(safetyPath.c_str());
+        throw std::runtime_error("Cannot open restore source: " + message);
+    }
+
+    try {
+        copyDatabase(db_, source);
+        sqlite3_close(source);
+        source = nullptr;
+        validateOpenDatabase(db_);
+        migrate();
+        std::remove(safetyPath.c_str());
+    } catch (...) {
+        if (source) sqlite3_close(source);
+        try {
+            sqlite3* safety = nullptr;
+            if (sqlite3_open_v2(safetyPath.c_str(), &safety, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nullptr) == SQLITE_OK) {
+                copyDatabase(db_, safety);
+                sqlite3_close(safety);
+            } else if (safety) sqlite3_close(safety);
+        } catch (...) {}
+        std::remove(safetyPath.c_str());
+        throw;
     }
 }
 

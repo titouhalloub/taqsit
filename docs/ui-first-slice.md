@@ -45,3 +45,18 @@ Finding Qt 5.15 is not proof of Windows 7 or Android compatibility. This target 
 - The operator can post a full or partial settlement with receipt number, date, and payment method.
 - The application service validates the outstanding balance and records the payment allocation and audit events atomically.
 - The remaining balance is refreshed after posting; settled obligations remain visible in the list with a localized settled status.
+
+
+## Completed desktop workflows
+
+The desktop screen now also provides:
+
+- A dashboard summary of active beneficiaries, contracted sales, collected amounts, and remaining balance.
+- Payment history with reversal by mandatory reason and PDF receipt export.
+- A date-range and status-filtered collection report with A4 PDF export.
+- Settings for the active-beneficiary limit.
+- Portable `.taqsit` backup/export and validated restore/import. Restore creates a safety snapshot before replacing the open database.
+
+## Build status and remaining release checks
+
+The CI workflow installs Qt Widgets and PrintSupport, builds both the application core and the desktop UI, and runs the domain/storage tests. A successful CI run is not a substitute for Windows 7/Windows 11 device smoke tests. The Android application packaging and mobile layout are not yet implemented.

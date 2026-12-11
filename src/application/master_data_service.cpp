@@ -1,6 +1,7 @@
 #include "application/master_data_service.h"
 
 #include "domain/installment_schedule.h"
+#include "domain/interest.h"
 
 #include <sqlite3.h>
 #include <iomanip>
@@ -149,13 +150,27 @@ void BeneficiaryService::setActiveLimit(std::int64_t limit) {
 
 ContractRecord ContractService::create(const NewContract& request) {
     if(request.beneficiaryId<=0) throw std::invalid_argument("Beneficiary ID must be positive");
-    if(request.itemDescription.empty()) throw std::invalid_argument("Item description is required");
-    if(request.totalPrice.dinars()<0 || request.downPayment.dinars()<0 ||
-       request.downPayment>request.totalPrice) throw std::invalid_argument("Contract price or down payment is invalid");
+    Money contractTotal = request.totalPrice;
+    std::string itemDescription = request.itemDescription;
+    if (!request.items.empty()) {
+        contractTotal = Money(0);
+        itemDescription.clear();
+        for (const auto& item : request.items) {
+            if (item.description.empty() || item.originalPrice.dinars() <= 0)
+                throw std::invalid_argument("Each contract item requires a description and positive original price");
+            const Money salePrice = calculateInstallmentSalePrice(item.originalPrice, item.interestRateBasisPoints);
+            contractTotal = contractTotal + salePrice;
+            if (!itemDescription.empty()) itemDescription += "، ";
+            itemDescription += item.description;
+        }
+    }
+    if(itemDescription.empty()) throw std::invalid_argument("Item description is required");
+    if(contractTotal.dinars()<=0 || request.downPayment.dinars()<0 ||
+       request.downPayment>contractTotal) throw std::invalid_argument("Contract price or down payment is invalid");
     if(request.installmentCount<=0) throw std::invalid_argument("Installment count must be positive");
     if(!request.firstDueDate.isValid()) throw std::invalid_argument("First due date is invalid");
 
-    const Money financed=request.totalPrice-request.downPayment;
+    const Money financed=contractTotal-request.downPayment;
     const auto schedule=buildInstallmentSchedule(financed,request.installmentCount,request.firstDueDate);
     sqlite3* db=database_.handle();
     database_.execute("BEGIN IMMEDIATE;");
@@ -173,16 +188,32 @@ ContractRecord ContractService::create(const NewContract& request) {
         const auto number=numbered("C",nextId);
         const auto nominal=financed.dinars()/request.installmentCount;
         Stmt insert(db,
-            "INSERT INTO contracts(id,contract_number,beneficiary_id,item_description,total_price_dzd,down_payment_dzd,financed_balance_dzd,installment_count,installment_amount_dzd,first_due_date) VALUES(?,?,?,?,?,?,?,?,?,?)");
+            "INSERT INTO contracts(id,contract_number,beneficiary_id,item_description,total_price_dzd,down_payment_dzd,financed_balance_dzd,installment_count,installment_amount_dzd,first_due_date,status) VALUES(?,?,?,?,?,?,?,?,?,?,?)");
         insert.integer(1,nextId); insert.text(2,number); insert.integer(3,request.beneficiaryId);
-        insert.text(4,request.itemDescription); insert.integer(5,request.totalPrice.dinars());
+        insert.text(4,itemDescription); insert.integer(5,contractTotal.dinars());
         insert.integer(6,request.downPayment.dinars()); insert.integer(7,financed.dinars());
         insert.integer(8,request.installmentCount); insert.integer(9,nominal);
-        insert.text(10,dateString(request.firstDueDate)); insert.done();
+        insert.text(10,dateString(request.firstDueDate)); insert.text(11,financed.dinars()==0 ? "completed" : "active"); insert.done();
+        for (std::size_t index = 0; index < request.items.size(); ++index) {
+            const auto& item = request.items[index];
+            const Money interest = calculateInstallmentInterest(item.originalPrice, item.interestRateBasisPoints);
+            const Money salePrice = item.originalPrice + interest;
+            Stmt line(db, "INSERT INTO contract_items(contract_id,line_number,description,original_price_dzd,interest_rate_basis_points,interest_amount_dzd,sale_price_dzd,is_legacy) VALUES(?,?,?,?,?,?,?,0)");
+            line.integer(1, nextId); line.integer(2, static_cast<std::int64_t>(index + 1));
+            line.text(3, item.description); line.integer(4, item.originalPrice.dinars());
+            line.integer(5, item.interestRateBasisPoints); line.integer(6, interest.dinars());
+            line.integer(7, salePrice.dinars()); line.done();
+        }
+        if (request.items.empty()) {
+            Stmt legacy(db, "INSERT INTO contract_items(contract_id,line_number,description,original_price_dzd,interest_rate_basis_points,interest_amount_dzd,sale_price_dzd,is_legacy) VALUES(?,1,?,?,0,0,?,1)");
+            legacy.integer(1, nextId); legacy.text(2, itemDescription);
+            legacy.integer(3, contractTotal.dinars()); legacy.integer(4, contractTotal.dinars()); legacy.done();
+        }
         for(const auto& item:schedule) {
-            Stmt installment(db,"INSERT INTO installments(contract_id,sequence_number,due_date,scheduled_amount_dzd) VALUES(?,?,?,?)");
+            Stmt installment(db,"INSERT INTO installments(contract_id,sequence_number,due_date,scheduled_amount_dzd,status) VALUES(?,?,?,?,?)");
             installment.integer(1,nextId); installment.integer(2,item.sequenceNumber);
             installment.text(3,dateString(item.dueDate)); installment.integer(4,item.scheduledAmount.dinars());
+            installment.text(5,item.scheduledAmount.dinars()==0 ? "paid" : "unpaid");
             installment.done();
         }
         audit(db,"contract",nextId,"created",
@@ -219,7 +250,9 @@ std::vector<InstallmentListItem> ContractService::listInstallments(std::int64_t 
     Stmt query(database_.handle(),
         "SELECT i.id, i.sequence_number, i.due_date, "
         "i.scheduled_amount_dzd + COALESCE((SELECT SUM(a.amount_dzd) FROM installment_adjustments a "
-        "WHERE a.installment_id=i.id AND a.status='active' AND a.amount_dzd<0),0), "
+        "WHERE a.installment_id=i.id AND a.status='active' AND a.amount_dzd<0),0) - "
+        "COALESCE((SELECT SUM(x.amount_dzd) FROM additional_payment_allocations x JOIN additional_payments p ON p.id=x.additional_payment_id "
+        "WHERE x.installment_id=i.id AND p.status='posted'),0), "
         "i.paid_amount_dzd, i.status FROM installments i WHERE i.contract_id=? ORDER BY i.sequence_number"
         );
     query.integer(1, contractId);

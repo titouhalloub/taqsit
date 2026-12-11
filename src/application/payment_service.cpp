@@ -61,6 +61,22 @@ void insertAudit(sqlite3* db, const char* entityType, std::int64_t entityId,
     s.done();
 }
 
+
+void refreshContractStatus(sqlite3* db, std::int64_t contractId) {
+    Statement update(db,
+        "UPDATE contracts SET status=CASE WHEN "
+        "NOT EXISTS(SELECT 1 FROM installments WHERE contract_id=? AND status NOT IN ('paid','cancelled')) "
+        "AND NOT EXISTS(SELECT 1 FROM deferred_debts WHERE contract_id=? AND status='open') "
+        "AND NOT EXISTS(SELECT 1 FROM arrears WHERE contract_id=? AND status='open') "
+        "THEN 'completed' ELSE 'active' END "
+        "WHERE id=? AND status<>'cancelled'");
+    update.bindInt(1, contractId);
+    update.bindInt(2, contractId);
+    update.bindInt(3, contractId);
+    update.bindInt(4, contractId);
+    update.done();
+}
+
 } // namespace
 
 InstallmentPaymentResult PaymentService::postInstallmentPayment(const InstallmentPaymentRequest& request) {
@@ -78,7 +94,9 @@ InstallmentPaymentResult PaymentService::postInstallmentPayment(const Installmen
             "JOIN payments p ON p.id=a.payment_id WHERE a.target_type='installment' "
             "AND a.target_id=i.id AND p.status='posted'),0), "
             "COALESCE((SELECT SUM(x.amount_dzd) FROM installment_adjustments x "
-            "WHERE x.installment_id=i.id AND x.status='active' AND x.amount_dzd<0),0) "
+            "WHERE x.installment_id=i.id AND x.status='active' AND x.amount_dzd<0),0) - "
+            "COALESCE((SELECT SUM(e.amount_dzd) FROM additional_payment_allocations e JOIN additional_payments ap ON ap.id=e.additional_payment_id "
+            "WHERE e.installment_id=i.id AND ap.status='posted'),0) "
             "FROM installments i JOIN contracts c ON c.id=i.contract_id WHERE i.id=?");
         installment.bindInt(1, request.installmentId);
         if (!installment.row()) throw std::invalid_argument("Installment does not exist");
@@ -206,6 +224,7 @@ InstallmentPaymentResult PaymentService::postInstallmentPayment(const Installmen
         updateInstallment.bindInt(1, request.amount.dinars());
         updateInstallment.bindInt(2, request.installmentId);
         updateInstallment.done();
+        refreshContractStatus(db, contractId);
 
         insertAudit(db, "payment", paymentId, "posted",
             std::string("{\"installment_id\":") + std::to_string(request.installmentId) +
@@ -220,6 +239,21 @@ InstallmentPaymentResult PaymentService::postInstallmentPayment(const Installmen
 }
 
 
+
+
+
+std::vector<PaymentListItem> PaymentService::listPayments() const {
+    Statement query(database_.handle(),
+        "SELECT p.id,p.receipt_number,p.paid_at,b.full_name,c.contract_number,p.amount_dzd,p.status "
+        "FROM payments p JOIN contracts c ON c.id=p.contract_id "
+        "JOIN beneficiaries b ON b.id=c.beneficiary_id ORDER BY p.paid_at DESC,p.id DESC");
+    std::vector<PaymentListItem> result;
+    while (query.row()) result.push_back(PaymentListItem{
+        query.integer(0), query.string(1), query.string(2), query.string(3),
+        query.string(4), Money(query.integer(5)), query.string(6)
+    });
+    return result;
+}
 
 std::vector<ObligationListItem> PaymentService::listObligations(ObligationKind kind) const {
     const char* table = kind == ObligationKind::DeferredDebt ? "deferred_debts" : "arrears";
@@ -256,7 +290,8 @@ ObligationSettlementResult PaymentService::postObligationSettlement(
     sqlite3* db = database_.handle();
     database_.execute("BEGIN IMMEDIATE;");
     try {
-        const std::string query = std::string("SELECT contract_id,original_amount_dzd,status,COALESCE((SELECT SUM(a.amount_dzd) FROM payment_allocations a JOIN payments p ON p.id=a.payment_id WHERE a.target_type='") + targetType + "' AND a.target_id=? AND p.status='posted'),0) FROM " + table + " WHERE id=?";
+        const std::string query = std::string("SELECT contract_id,original_amount_dzd,status,COALESCE((SELECT SUM(a.amount_dzd) FROM payment_allocations a JOIN payments p ON p.id=a.payment_id WHERE a.target_type='") +
+            targetType + "' AND a.target_id=? AND p.status='posted'),0) FROM " + table + " WHERE id=?";
         Statement obligation(db, query.c_str());
         obligation.bindInt(1, request.targetId);
         obligation.bindInt(2, request.targetId);
@@ -293,18 +328,167 @@ ObligationSettlementResult PaymentService::postObligationSettlement(
         statusUpdate.bindText(1, remaining == 0 ? "settled" : "open");
         statusUpdate.bindInt(2, request.targetId);
         statusUpdate.done();
+        refreshContractStatus(db, contractId);
 
         insertAudit(db, targetType, request.targetId, "settlement_posted",
-            std::string("{\"payment_id\":") + std::to_string(paymentId) +
-            ",\"amount_dzd\":" + std::to_string(request.amount.dinars()) +
-            ",\"outstanding_after_dzd\":" + std::to_string(remaining) + "}", "Obligation settlement");
+            std::string(R"({"payment_id":)") + std::to_string(paymentId) +
+            R"(,"amount_dzd":)" + std::to_string(request.amount.dinars()) +
+            R"(,"outstanding_after_dzd":)" + std::to_string(remaining) + "}", "Obligation settlement");
         insertAudit(db, "payment", paymentId, "posted",
-            std::string("{\"target_type\":\"") + targetType +
-            "\",\"target_id\":" + std::to_string(request.targetId) +
-            ",\"amount_dzd\":" + std::to_string(request.amount.dinars()) + "}", "Obligation settlement");
+            std::string(R"({"target_type":")") + targetType +
+            R"(","target_id":)" + std::to_string(request.targetId) +
+            R"(,"amount_dzd":)" + std::to_string(request.amount.dinars()) + "}", "Obligation settlement");
 
         database_.execute("COMMIT;");
         return ObligationSettlementResult{paymentId, Money(remaining)};
+    } catch (...) {
+        try { database_.execute("ROLLBACK;"); } catch (...) {}
+        throw;
+    }
+}
+
+
+void PaymentService::reversePayment(std::int64_t paymentId, const std::string& reason) {
+    if (paymentId <= 0) throw std::invalid_argument("Payment ID must be positive");
+    if (reason.empty() || reason.find_first_not_of(" \t\r\n") == std::string::npos)
+        throw std::invalid_argument("A reversal reason is required");
+
+    sqlite3* db = database_.handle();
+    database_.execute("BEGIN IMMEDIATE;");
+    try {
+        Statement payment(db, "SELECT amount_dzd,status,contract_id FROM payments WHERE id=?");
+        payment.bindInt(1, paymentId);
+        if (!payment.row()) throw std::invalid_argument("Payment does not exist");
+        const auto amount = payment.integer(0);
+        const auto status = payment.string(1);
+        const auto contractId = payment.integer(2);
+        payment.close();
+        if (status != "posted") throw std::invalid_argument("Payment is already reversed or is not posted");
+
+        Statement allocation(db, "SELECT target_type,target_id,amount_dzd FROM payment_allocations WHERE payment_id=?");
+        allocation.bindInt(1, paymentId);
+        if (!allocation.row()) throw std::runtime_error("Posted payment has no allocation");
+        const auto targetType = allocation.string(0);
+        const auto targetId = allocation.integer(1);
+        const auto allocatedAmount = allocation.integer(2);
+        if (allocation.row()) throw std::runtime_error("Payment has multiple allocations; reversal is not supported for split receipts");
+        allocation.close();
+        if (allocatedAmount != amount) throw std::runtime_error("Payment allocation does not match payment amount");
+
+        Statement event(db,
+            "SELECT id,shortfall_amount_dzd,treatment,target_installment_id "
+            "FROM shortfall_events WHERE source_payment_id=? AND status='active'");
+        event.bindInt(1, paymentId);
+        const bool hasEvent = event.row();
+        std::int64_t eventId = 0, shortfall = 0, targetInstallmentId = 0;
+        std::string treatment;
+        if (hasEvent) {
+            eventId = event.integer(0);
+            shortfall = event.integer(1);
+            treatment = event.string(2);
+            if (!event.isNull(3)) targetInstallmentId = event.integer(3);
+        }
+        event.close();
+
+        if (hasEvent && treatment == "transfer_to_installment") {
+            Statement target(db,
+                "SELECT i.scheduled_amount_dzd + COALESCE((SELECT SUM(x.amount_dzd) FROM installment_adjustments x "
+                "WHERE x.installment_id=i.id AND x.status='active' AND x.amount_dzd<0),0), "
+                "COALESCE((SELECT SUM(a.amount_dzd) FROM payment_allocations a JOIN payments p ON p.id=a.payment_id "
+                "WHERE a.target_type='installment' AND a.target_id=i.id AND p.status='posted'),0) "
+                "FROM installments i WHERE i.id=?");
+            target.bindInt(1, targetInstallmentId);
+            if (!target.row()) throw std::runtime_error("Transferred-to installment no longer exists");
+            if (target.integer(1) > target.integer(0) - shortfall)
+                throw std::invalid_argument("Reverse payments on the destination installment first; its balance depends on this transfer");
+        } else if (hasEvent && (treatment == "defer_as_debt" || treatment == "keep_as_arrears")) {
+            const char* obligationTable = treatment == "defer_as_debt" ? "deferred_debts" : "arrears";
+            const char* obligationType = treatment == "defer_as_debt" ? "deferred_debt" : "arrears";
+            const std::string sql =
+                std::string("SELECT COUNT(*) FROM payment_allocations a JOIN payments p ON p.id=a.payment_id WHERE a.target_type='") +
+                obligationType + "' AND a.target_id=(SELECT id FROM " + obligationTable +
+                " WHERE source_shortfall_event_id=?) AND p.status='posted'";
+            Statement dependencies(db, sql.c_str());
+            dependencies.bindInt(1, eventId);
+            if (!dependencies.row() || dependencies.integer(0) != 0)
+                throw std::invalid_argument("Reverse settlements against this debt or arrears first");
+        }
+
+        Statement reversal(db, "INSERT INTO payment_reversals(payment_id,reason) VALUES(?,?)");
+        reversal.bindInt(1, paymentId);
+        reversal.bindText(2, reason);
+        reversal.done();
+        const auto reversalId = sqlite3_last_insert_rowid(db);
+        Statement markPayment(db, "UPDATE payments SET status='reversed' WHERE id=? AND status='posted'");
+        markPayment.bindInt(1, paymentId);
+        markPayment.done();
+
+        if (hasEvent) {
+            Statement markEvent(db, "UPDATE shortfall_events SET status='reversed' WHERE id=? AND status='active'");
+            markEvent.bindInt(1, eventId);
+            markEvent.done();
+            if (treatment == "transfer_to_installment") {
+                Statement decrease(db, "UPDATE installments SET scheduled_amount_dzd=scheduled_amount_dzd-? WHERE id=?");
+                decrease.bindInt(1, shortfall);
+                decrease.bindInt(2, targetInstallmentId);
+                decrease.done();
+            }
+            Statement adjustments(db, "UPDATE installment_adjustments SET status='reversed' WHERE shortfall_event_id=? AND status='active'");
+            adjustments.bindInt(1, eventId);
+            adjustments.done();
+            if (treatment == "defer_as_debt") {
+                Statement cancel(db, "UPDATE deferred_debts SET status='cancelled' WHERE source_shortfall_event_id=?");
+                cancel.bindInt(1, eventId);
+                cancel.done();
+            } else if (treatment == "keep_as_arrears") {
+                Statement cancel(db, "UPDATE arrears SET status='cancelled' WHERE source_shortfall_event_id=?");
+                cancel.bindInt(1, eventId);
+                cancel.done();
+            }
+            insertAudit(db, "shortfall_event", eventId, "reversed",
+                std::string(R"({"payment_id":)") + std::to_string(paymentId) +
+                R"(,"shortfall_amount_dzd":)" + std::to_string(shortfall) + "}", reason);
+        }
+
+        if (std::string(targetType) == "installment") {
+            const auto recalc = [&](std::int64_t installmentId) {
+                Statement update(db,
+                    "UPDATE installments SET "
+                    "paid_amount_dzd=COALESCE((SELECT SUM(a.amount_dzd) FROM payment_allocations a JOIN payments p ON p.id=a.payment_id "
+                    "WHERE a.target_type='installment' AND a.target_id=installments.id AND p.status='posted'),0), "
+                    "status=CASE WHEN COALESCE((SELECT SUM(a.amount_dzd) FROM payment_allocations a JOIN payments p ON p.id=a.payment_id "
+                    "WHERE a.target_type='installment' AND a.target_id=installments.id AND p.status='posted'),0)=0 THEN 'unpaid' "
+                    "WHEN COALESCE((SELECT SUM(a.amount_dzd) FROM payment_allocations a JOIN payments p ON p.id=a.payment_id "
+                    "WHERE a.target_type='installment' AND a.target_id=installments.id AND p.status='posted'),0) >= "
+                    "scheduled_amount_dzd + COALESCE((SELECT SUM(x.amount_dzd) FROM installment_adjustments x "
+                    "WHERE x.installment_id=installments.id AND x.status='active' AND x.amount_dzd<0),0) - "
+                    "COALESCE((SELECT SUM(e.amount_dzd) FROM additional_payment_allocations e JOIN additional_payments ap ON ap.id=e.additional_payment_id "
+                    "WHERE e.installment_id=installments.id AND ap.status='posted'),0) "
+                    "THEN 'paid' ELSE 'partial' END WHERE id=?");
+                update.bindInt(1, installmentId);
+                update.done();
+            };
+            recalc(targetId);
+            if (hasEvent && treatment == "transfer_to_installment") recalc(targetInstallmentId);
+        } else {
+            const char* table = std::string(targetType) == "deferred_debt" ? "deferred_debts" : "arrears";
+            const std::string sql = std::string("UPDATE ") + table +
+                " SET status=CASE WHEN status='cancelled' THEN status WHEN "
+                "COALESCE((SELECT SUM(a.amount_dzd) FROM payment_allocations a JOIN payments p ON p.id=a.payment_id "
+                "WHERE a.target_type=? AND a.target_id=? AND p.status='posted'),0) >= original_amount_dzd "
+                "THEN 'settled' ELSE 'open' END WHERE id=?";
+            Statement update(db, sql.c_str());
+            update.bindText(1, targetType);
+            update.bindInt(2, targetId);
+            update.bindInt(3, targetId);
+            update.done();
+        }
+
+        refreshContractStatus(db, contractId);
+        insertAudit(db, "payment", paymentId, "reversed",
+            std::string(R"({"amount_dzd":)") + std::to_string(amount) +
+            R"(,"reversal_id":)" + std::to_string(reversalId) + "}", reason);
+        database_.execute("COMMIT;");
     } catch (...) {
         try { database_.execute("ROLLBACK;"); } catch (...) {}
         throw;

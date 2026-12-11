@@ -12,6 +12,7 @@ add_library(taqsit_domain
     src/domain/installment_schedule.cpp
     src/domain/shortfall_treatment.cpp
     src/application/payment_service.cpp
+    src/application/additional_payment_service.cpp
     src/application/master_data_service.cpp
     src/storage/database.cpp
 )
@@ -28,10 +29,10 @@ endif()
 
 option(TAQSIT_BUILD_DESKTOP_UI "Build the Qt Widgets desktop application when Qt 5.15 is available" ON)
 if(TAQSIT_BUILD_DESKTOP_UI)
-    find_package(Qt5 5.15 COMPONENTS Widgets QUIET)
-    if(Qt5Widgets_FOUND)
+    find_package(Qt5 5.15 COMPONENTS Widgets PrintSupport QUIET)
+    if(Qt5Widgets_FOUND AND Qt5PrintSupport_FOUND)
         add_executable(taqsit_desktop src/ui/main.cpp)
-        target_link_libraries(taqsit_desktop PRIVATE taqsit_domain Qt5::Widgets)
+        target_link_libraries(taqsit_desktop PRIVATE taqsit_domain Qt5::Widgets Qt5::PrintSupport)
     else()
         message(STATUS "Qt 5.15 Widgets not found; skipping optional taqsit_desktop target")
     endif()

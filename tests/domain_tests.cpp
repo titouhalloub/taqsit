@@ -1,12 +1,17 @@
 #include "domain/date.h"
 #include "domain/installment_schedule.h"
 #include "domain/money.h"
+#include "domain/interest.h"
+#include "domain/additional_payment.h"
 #include "domain/shortfall_treatment.h"
 #include "application/payment_service.h"
+#include "application/additional_payment_service.h"
 #include "application/master_data_service.h"
 #include "storage/database.h"
 
 #include <cassert>
+#include <cstdio>
+#include <fstream>
 #include <cstdint>
 #include <iostream>
 #include <stdexcept>
@@ -15,6 +20,25 @@
 using namespace taqsit;
 
 int main() {
+    // Interest uses integer basis points and half-up DZD rounding.
+    assert(calculateInstallmentInterest(Money(100000), 1000) == Money(10000));
+    assert(calculateInstallmentInterest(Money(101), 5000) == Money(51));
+    assert(calculateInstallmentSalePrice(Money(25000), 1250) == Money(28125));
+    bool interestRejected = false;
+    try { (void)calculateInstallmentInterest(Money(1000), -1); }
+    catch (const std::invalid_argument&) { interestRejected = true; }
+    assert(interestRejected);
+
+    // Additional payments are spread evenly with stable DZD remainder handling.
+    const auto extraSplit = distributeAdditionalPayment(Money(100), {Money(1000), Money(1000), Money(1000)});
+    assert(extraSplit.size() == 3 && extraSplit[0] == Money(34) && extraSplit[1] == Money(33) && extraSplit[2] == Money(33));
+    const auto cappedSplit = distributeAdditionalPayment(Money(50), {Money(5), Money(100), Money(100)});
+    assert(cappedSplit[0] == Money(5) && cappedSplit[1] == Money(23) && cappedSplit[2] == Money(22));
+    bool extraRejected = false;
+    try { (void)distributeAdditionalPayment(Money(101), {Money(50), Money(50)}); }
+    catch (const std::invalid_argument&) { extraRejected = true; }
+    assert(extraRejected);
+
     // Exact split.
     auto exact = buildInstallmentSchedule(Money(30000), 3, Date{2027, 1, 15});
     assert(exact.size() == 3);
@@ -107,8 +131,8 @@ int main() {
     Database database(":memory:");
     database.migrate();
     database.migrate();
-    assert(database.scalarInt("PRAGMA user_version;") == 2);
-    assert(database.scalarInt("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';") == 12);
+    assert(database.scalarInt("PRAGMA user_version;") == 4);
+    assert(database.scalarInt("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';") == 16);
 
     database.execute("INSERT INTO beneficiaries(id, beneficiary_number, full_name, registered_at) VALUES (1, 'B-001', 'Test One', '2027-01-01');");
     database.execute("INSERT INTO beneficiaries(id, beneficiary_number, full_name, registered_at) VALUES (2, 'B-002', 'Test Two', '2027-01-01');");
@@ -187,6 +211,45 @@ int main() {
     } catch (const std::invalid_argument&) { rejected = true; }
     assert(rejected);
 
+
+    // Reversal is an append-only, reasoned accounting operation.
+    rejected = false;
+    try { paymentService.reversePayment(postedDebt.paymentId, "Correct source payment"); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    assert(rejected);
+
+    paymentService.reversePayment(finalDebtSettlement.paymentId, "Duplicate receipt correction");
+    assert(paymentDb.scalarInt("SELECT status='open' FROM deferred_debts WHERE id=" + std::to_string(deferredDebtId) + ";") == 1);
+    paymentService.reversePayment(partialDebtSettlement.paymentId, "Duplicate receipt correction");
+    paymentService.reversePayment(postedDebt.paymentId, "Original partial payment entered against wrong account");
+    assert(paymentDb.scalarInt("SELECT status='cancelled' FROM deferred_debts WHERE id=" + std::to_string(deferredDebtId) + ";") == 1);
+    assert(paymentDb.scalarInt("SELECT status='reversed' FROM shortfall_events WHERE source_payment_id=" + std::to_string(postedDebt.paymentId) + ";") == 1);
+    assert(paymentDb.scalarInt("SELECT status='unpaid' FROM installments WHERE id=3;") == 1);
+    assert(paymentDb.scalarInt("SELECT COUNT(*) FROM payment_reversals WHERE payment_id=" + std::to_string(postedDebt.paymentId) + " AND reason='Original partial payment entered against wrong account';") == 1);
+
+    paymentService.reversePayment(postedTransfer.paymentId, "Transfer was recorded on the wrong installment");
+    assert(paymentDb.scalarInt("SELECT scheduled_amount_dzd FROM installments WHERE id=2;") == 10000);
+    assert(paymentDb.scalarInt("SELECT status='unpaid' FROM installments WHERE id=1;") == 1);
+    assert(paymentDb.scalarInt("SELECT status='reversed' FROM installment_adjustments WHERE shortfall_event_id=" + std::to_string(*postedTransfer.shortfallEventId) + " AND kind='shortfall_transfer_in';") == 1);
+
+    rejected = false;
+    try { paymentService.reversePayment(postedArrears.paymentId, "Wrong treatment"); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    assert(rejected);
+    paymentService.reversePayment(finalArrearsSettlement.paymentId, "Settlement receipt voided");
+    paymentService.reversePayment(partialArrearsSettlement.paymentId, "Settlement receipt voided");
+    assert(paymentDb.scalarInt("SELECT status='open' FROM arrears WHERE id=" + std::to_string(arrearsId) + ";") == 1);
+    paymentService.reversePayment(postedArrears.paymentId, "Original partial payment corrected");
+    assert(paymentDb.scalarInt("SELECT status='cancelled' FROM arrears WHERE id=" + std::to_string(arrearsId) + ";") == 1);
+    assert(paymentDb.scalarInt("SELECT status='unpaid' FROM installments WHERE id=5;") == 1);
+
+    paymentService.reversePayment(postedFull.paymentId, "Receipt was issued in error");
+    assert(paymentDb.scalarInt("SELECT status='unpaid' FROM installments WHERE id=4;") == 1);
+    rejected = false;
+    try { paymentService.reversePayment(postedFull.paymentId, "Second reversal attempt"); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    assert(rejected);
+
     // Beneficiary limit, archival, contract creation, and schedule persistence.
     Database masterDb(":memory:");
     masterDb.migrate();
@@ -215,17 +278,74 @@ int main() {
     assert(listedInstallments.front().scheduledAmount == Money(3334));
     assert(masterDb.scalarInt("SELECT SUM(scheduled_amount_dzd) FROM installments WHERE contract_id=1;") == 10000);
     assert(masterDb.scalarInt("SELECT scheduled_amount_dzd FROM installments WHERE contract_id=1 AND sequence_number=1;") == 3334);
+    // Legacy contracts are migrated to a single immutable legacy item.
+    assert(masterDb.scalarInt("SELECT COUNT(*) FROM contract_items WHERE contract_id=1 AND is_legacy=1;") == 1);
+    const auto itemizedContract = contracts.create(NewContract{firstBeneficiary.id,"",Money(0),Money(0),2,
+        Date{2027,4,1},{{"Heater",Money(20000),1000},{"Fan",Money(10000),500}}});
+    assert(masterDb.scalarInt("SELECT total_price_dzd FROM contracts WHERE id=" + std::to_string(itemizedContract.id) + ";") == 32500);
+    assert(masterDb.scalarInt("SELECT COUNT(*) FROM contract_items WHERE contract_id=" + std::to_string(itemizedContract.id) + " AND is_legacy=0;") == 2);
+    AdditionalPaymentService extraPayments(masterDb);
+    const auto extraId = extraPayments.post({contract.id,"EXTRA-001","2027-02-01",Money(3000),"cash","Equal reduction",AdditionalPaymentTreatment::ReduceInstallments});
+    const auto reducedSchedule = contracts.listInstallments(contract.id);
+    assert(reducedSchedule[0].scheduledAmount == Money(2334));
+    assert(reducedSchedule[1].scheduledAmount == Money(2333));
+    assert(reducedSchedule[2].scheduledAmount == Money(2333));
+    extraPayments.reverse(extraId,"Test reversal");
+    assert(contracts.listInstallments(contract.id)[0].scheduledAmount == Money(3334));
+    const auto balanceOnlyId = extraPayments.post({contract.id,"EXTRA-002","2027-02-02",Money(500),"cash","Balance only",AdditionalPaymentTreatment::ReduceContractBalanceOnly});
+    assert(contracts.listInstallments(contract.id)[0].scheduledAmount == Money(3334));
+    assert(extraPayments.listForContract(contract.id).size() == 2);
+    extraPayments.reverse(balanceOnlyId,"Test reversal");
+
     assert(masterDb.scalarInt("SELECT COUNT(*) FROM installments WHERE contract_id=1 AND due_date IN ('2027-02-28','2027-03-31');") == 2);
+
+    const auto cashContract = contracts.create(NewContract{
+        firstBeneficiary.id,"Paid in full",Money(5000),Money(5000),3,Date{2027,2,1}});
+    assert(masterDb.scalarInt("SELECT status='completed' FROM contracts WHERE id=" + std::to_string(cashContract.id) + ";") == 1);
+    assert(masterDb.scalarInt("SELECT COUNT(*) FROM installments WHERE contract_id=" + std::to_string(cashContract.id) + " AND status='paid';") == 3);
+    rejected = false;
+    try { (void)contracts.create(NewContract{firstBeneficiary.id,"Zero price",Money(0),Money(0),1,Date{2027,2,1}}); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    assert(rejected);
+
     beneficiaries.close(firstBeneficiary.id,"Customer account closed by operator");
     listedBeneficiaries = beneficiaries.list();
     assert(listedBeneficiaries.front().status == "closed");
-    assert(masterDb.scalarInt("SELECT COUNT(*) FROM contracts WHERE beneficiary_id=1;") == 1);
+    assert(masterDb.scalarInt("SELECT COUNT(*) FROM contracts WHERE beneficiary_id=1;") == 3);
     const auto secondBeneficiary = beneficiaries.create(NewBeneficiary{"Customer Two","","","2027-01-02"});
     assert(secondBeneficiary.beneficiaryNumber == "B-000002");
     rejected = false;
     try { (void)contracts.create(NewContract{secondBeneficiary.id,"Invalid",Money(100),Money(101),2,Date{2027,1,1}}); }
     catch (const std::invalid_argument&) { rejected = true; }
     assert(rejected);
+
+
+    // Portable SQLite backup, validation, and restore preserve the full database.
+    const std::string backupPath = "taqsit_portable_test_backup.sqlite";
+    std::remove(backupPath.c_str());
+    masterDb.backupTo(backupPath);
+    {
+        Database backupCheck(backupPath);
+        backupCheck.migrate();
+        assert(backupCheck.scalarInt("SELECT COUNT(*) FROM beneficiaries;") == 2);
+        backupCheck.execute("INSERT INTO beneficiaries(id,beneficiary_number,full_name,registered_at) VALUES(3,'B-000003','Backup-only','2027-01-03');");
+    }
+    masterDb.restoreFrom(backupPath);
+    assert(masterDb.scalarInt("SELECT COUNT(*) FROM beneficiaries;") == 3);
+    Database::validateBackup(backupPath);
+    std::remove(backupPath.c_str());
+
+
+    const std::string invalidBackupPath = "taqsit_invalid_test_backup.taqsit";
+    {
+        std::ofstream invalid(invalidBackupPath.c_str(), std::ios::binary);
+        invalid << "not a Taqsit database";
+    }
+    rejected = false;
+    try { Database::validateBackup(invalidBackupPath); }
+    catch (const std::runtime_error&) { rejected = true; }
+    assert(rejected);
+    std::remove(invalidBackupPath.c_str());
 
     std::cout << "All Taqsit domain tests passed.\n";
     return 0;
