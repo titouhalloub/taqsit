@@ -2,6 +2,8 @@ name: Windows desktop packages
 
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [develop]
   push:
     branches: [develop]
     tags:
