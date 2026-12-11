@@ -13,6 +13,8 @@
 #include <QRadioButton>
 #include <QGroupBox>
 #include <QDateTime>
+#include <QFile>
+#include <QTextStream>
 #include <QFileDialog>
 #include <QGridLayout>
 #include <QPrinter>
@@ -928,8 +930,23 @@ private:
     }
 
     void printHtml(const QString& title, const QString& html) {
+        // Diagnostics: appended to %TEMP%\taqsit-print.log on every print attempt.
+        const auto log = [](const QString& line) {
+            QFile file(QDir::temp().filePath(QStringLiteral("taqsit-print.log")));
+            if (!file.open(QIODevice::Append | QIODevice::Text)) return;
+            QTextStream out(&file);
+            out.setCodec("UTF-8");
+            out << QDateTime::currentDateTime().toString(Qt::ISODateWithMs) << "  " << line << "\n";
+        };
+
         // Keep the printer alive until both preview and print dialog have closed.
         const QList<QPrinterInfo> printers = QPrinterInfo::availablePrinters();
+        log(QStringLiteral("==== printHtml '%1' qt=%2 html.size=%3").arg(title, QString::fromLatin1(qVersion())).arg(html.size()));
+        log(QStringLiteral("availablePrinters=%1 default='%2' platform=%3")
+                .arg(printers.size()).arg(QPrinterInfo::defaultPrinter().printerName(), QGuiApplication::platformName()));
+        for (const auto& info : printers)
+            log(QStringLiteral("  printer '%1' null=%2 default=%3 state=%4")
+                    .arg(info.printerName()).arg(info.isNull()).arg(info.isDefault()).arg(static_cast<int>(info.state())));
         if (printers.isEmpty()) {
             QMessageBox::warning(this, QStringLiteral("تعذر الوصول إلى الطابعات"),
                 QStringLiteral("لم تتمكن Qt من الحصول على قائمة الطابعات من Windows. تحقق من خدمة Print Spooler ثم أعد تشغيل التطبيق. يمكنك حالياً استخدام خيار تصدير PDF."));
@@ -948,12 +965,17 @@ private:
         }
         printer.setPageSize(QPageSize(QPageSize::A4));
         printer.setPageMargins(QMarginsF(15, 16, 15, 16), QPageLayout::Millimeter);
+        log(QStringLiteral("selected='%1' valid=%2 res=%3 pageRect=%4x%5 outputFormat=%6")
+                .arg(selectedPrinter.printerName()).arg(printer.isValid()).arg(printer.resolution())
+                .arg(printer.pageRect().width()).arg(printer.pageRect().height()).arg(static_cast<int>(printer.outputFormat())));
 
         QTextDocument document;
         document.setDefaultFont(QFont(QStringLiteral("Arial"), 10));
         document.setPageSize(QPageSize(QPageSize::A4).size(QPageSize::Point));
         document.setDocumentMargin(12);
         document.setHtml(html);
+        log(QStringLiteral("document pageCount=%1 size=%2x%3 empty=%4")
+                .arg(document.pageCount()).arg(document.size().width()).arg(document.size().height()).arg(document.isEmpty()));
 
         // Finish and destroy the preview widget before opening the print dialog.
         // This avoids overlapping two Qt PrintSupport widgets that share QPrinter.
@@ -976,10 +998,25 @@ private:
             actions->addWidget(closeButton);
             layout->addLayout(actions);
 
+            int paintCalls = 0;
             connect(preview, &QPrintPreviewWidget::paintRequested, &previewDialog,
-                [&document](QPrinter* targetPrinter) {
-                    if (targetPrinter) document.print(targetPrinter);
+                [&document, &paintCalls, log](QPrinter* targetPrinter) {
+                    ++paintCalls;
+                    if (!targetPrinter) { log(QStringLiteral("paintRequested #%1 targetPrinter=null").arg(paintCalls)); return; }
+                    log(QStringLiteral("paintRequested #%1 valid=%2 res=%3 pageRect=%4x%5 outputFormat=%6")
+                            .arg(paintCalls).arg(targetPrinter->isValid()).arg(targetPrinter->resolution())
+                            .arg(targetPrinter->pageRect().width()).arg(targetPrinter->pageRect().height())
+                            .arg(static_cast<int>(targetPrinter->outputFormat())));
+                    document.print(targetPrinter);
+                    log(QStringLiteral("paintRequested #%1 done state=%2").arg(paintCalls).arg(static_cast<int>(targetPrinter->printerState())));
                 });
+            // Re-run the preview once the maximized dialog has its final size, in case
+            // FitInView was computed against a zero-size widget.
+            QTimer::singleShot(300, preview, [preview, log] {
+                log(QStringLiteral("delayed updatePreview, widget size=%1x%2").arg(preview->width()).arg(preview->height()));
+                preview->fitInView();
+                preview->updatePreview();
+            });
             connect(printButton, &QPushButton::clicked, &previewDialog, [&] {
                 printRequested = true;
                 previewDialog.accept();
@@ -988,15 +1025,19 @@ private:
             previewDialog.showMaximized();
             preview->updatePreview();
             previewDialog.exec();
+            log(QStringLiteral("preview closed: paintCalls=%1 printRequested=%2").arg(paintCalls).arg(printRequested));
         }
 
         if (!printRequested) return;
 
         QPrintDialog printDialog(&printer, this);
         printDialog.setWindowTitle(QStringLiteral("إعدادات الطباعة"));
-        if (printDialog.exec() != QDialog::Accepted) return;
+        const int dialogResult = printDialog.exec();
+        log(QStringLiteral("QPrintDialog result=%1 printer='%2'").arg(dialogResult).arg(printer.printerName()));
+        if (dialogResult != QDialog::Accepted) return;
 
         document.print(&printer);
+        log(QStringLiteral("final print done state=%1").arg(static_cast<int>(printer.printerState())));
         if (printer.printerState() == QPrinter::Error) {
             QMessageBox::critical(this, QStringLiteral("فشلت الطباعة"),
                 QStringLiteral("تعذر إرسال المستند إلى الطابعة."));
