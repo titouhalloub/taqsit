@@ -396,11 +396,20 @@ public:
         auto* topLayout = new QVBoxLayout(topPanel);
         topLayout->setContentsMargins(18, 12, 18, 8);
         topLayout->setSpacing(8);
-        const auto moveRootItem = [root](QVBoxLayout* destination, QWidget* page) {
+        const auto reparentLayoutWidgets = [](auto&& self, QLayout* layout, QWidget* page) -> void {
+            for (int index = 0; index < layout->count(); ++index) {
+                QLayoutItem* child = layout->itemAt(index);
+                if (child->widget()) child->widget()->setParent(page);
+                else if (child->layout()) self(self, child->layout(), page);
+            }
+        };
+        const auto moveRootItem = [root, &reparentLayoutWidgets](QVBoxLayout* destination, QWidget* page) {
             QLayoutItem* item = root->takeAt(0);
             if (!item) return;
-            if (item->layout()) destination->addLayout(item->layout());
-            else if (item->widget()) {
+            if (item->layout()) {
+                reparentLayoutWidgets(reparentLayoutWidgets, item->layout(), page);
+                destination->addLayout(item->layout());
+            } else if (item->widget()) {
                 item->widget()->setParent(page);
                 destination->addWidget(item->widget());
             }
