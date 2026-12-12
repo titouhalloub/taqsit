@@ -1183,36 +1183,9 @@ private:
             out << QDateTime::currentDateTime().toString(Qt::ISODateWithMs) << "  " << line << "\n";
         };
 
-        // Keep the printer alive until both preview and print dialog have closed.
-        const QList<QPrinterInfo> printers = QPrinterInfo::availablePrinters();
+        // Build and show our own preview before querying Windows for printers.
+        // This keeps preview usable even when Qt cannot enumerate the Windows spooler.
         log(QStringLiteral("==== printHtml '%1' qt=%2 html.size=%3").arg(title, QString::fromLatin1(qVersion())).arg(html.size()));
-        log(QStringLiteral("availablePrinters=%1 default='%2' platform=%3")
-                .arg(printers.size()).arg(QPrinterInfo::defaultPrinter().printerName(), QGuiApplication::platformName()));
-        for (const auto& info : printers)
-            log(QStringLiteral("  printer '%1' null=%2 default=%3 state=%4")
-                    .arg(info.printerName()).arg(info.isNull()).arg(info.isDefault()).arg(static_cast<int>(info.state())));
-        if (printers.isEmpty()) {
-            QMessageBox::warning(this, QStringLiteral("تعذر الوصول إلى الطابعات"),
-                QStringLiteral("لم تتمكن Qt من الحصول على قائمة الطابعات من Windows. تحقق من خدمة Print Spooler ثم أعد تشغيل التطبيق. يمكنك حالياً استخدام خيار تصدير PDF."));
-            return;
-        }
-
-        QPrinterInfo selectedPrinter = QPrinterInfo::defaultPrinter();
-        if (selectedPrinter.isNull()) selectedPrinter = printers.first();
-
-        QPrinter printer(selectedPrinter, QPrinter::HighResolution);
-        if (!printer.isValid()) {
-            QMessageBox::critical(this, QStringLiteral("تعذر تهيئة الطابعة"),
-                QStringLiteral("عثر التطبيق على الطابعة «%1» لكنه لم يتمكن من تهيئتها. جرّب اختيار طابعة افتراضية في إعدادات Windows ثم أعد المحاولة.")
-                    .arg(selectedPrinter.printerName().toHtmlEscaped()));
-            return;
-        }
-        printer.setPageSize(QPageSize(QPageSize::A4));
-        printer.setPageMargins(QMarginsF(15, 16, 15, 16), QPageLayout::Millimeter);
-        log(QStringLiteral("selected='%1' valid=%2 res=%3 pageRect=%4x%5 outputFormat=%6")
-                .arg(selectedPrinter.printerName()).arg(printer.isValid()).arg(printer.resolution())
-                .arg(printer.pageRect().width()).arg(printer.pageRect().height()).arg(static_cast<int>(printer.outputFormat())));
-
         QTextDocument document;
         document.setDefaultFont(QFont(QStringLiteral("Arial"), 10));
         document.setPageSize(QPageSize(QPageSize::A4).size(QPageSize::Point));
@@ -1280,6 +1253,43 @@ private:
         }
 
         if (!printRequested) return;
+
+        const QList<QPrinterInfo> printers = QPrinterInfo::availablePrinters();
+        const QPrinterInfo defaultInfo = QPrinterInfo::defaultPrinter();
+        log(QStringLiteral("availablePrinters=%1 default='%2' platform=%3")
+                .arg(printers.size()).arg(defaultInfo.printerName(), QGuiApplication::platformName()));
+        for (const auto& info : printers)
+            log(QStringLiteral("  printer '%1' null=%2 default=%3 state=%4")
+                    .arg(info.printerName()).arg(info.isNull()).arg(info.isDefault()).arg(static_cast<int>(info.state())));
+
+        if (printers.isEmpty()) {
+            log(QStringLiteral("No printers enumerated by Qt; preview was shown successfully."));
+            const auto answer = QMessageBox::question(this, QStringLiteral("لا توجد طابعة متاحة"),
+                QStringLiteral("تم عرض المعاينة بنجاح، لكن Windows لم يوفّر قائمة طابعات إلى Qt. "
+                               "يمكنك حفظ المستند الآن بصيغة PDF ثم طباعته لاحقاً. هل تريد تصدير PDF؟"),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
+            if (answer == QMessageBox::Yes) savePdf(title, html);
+            return;
+        }
+
+        QPrinterInfo selectedPrinter = defaultInfo;
+        if (selectedPrinter.isNull()) selectedPrinter = printers.first();
+
+        QPrinter printer(selectedPrinter, QPrinter::HighResolution);
+        if (!printer.isValid()) {
+            log(QStringLiteral("Selected printer '%1' is invalid.").arg(selectedPrinter.printerName()));
+            const auto answer = QMessageBox::question(this, QStringLiteral("تعذر تهيئة الطابعة"),
+                QStringLiteral("ظهرت الطابعة «%1» في القائمة لكن تعذر تهيئتها. هل تريد حفظ المستند بصيغة PDF؟")
+                    .arg(selectedPrinter.printerName().toHtmlEscaped()),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
+            if (answer == QMessageBox::Yes) savePdf(title, html);
+            return;
+        }
+        printer.setPageSize(QPageSize(QPageSize::A4));
+        printer.setPageMargins(QMarginsF(15, 16, 15, 16), QPageLayout::Millimeter);
+        log(QStringLiteral("selected='%1' valid=%2 res=%3 pageRect=%4x%5 outputFormat=%6")
+                .arg(selectedPrinter.printerName()).arg(printer.isValid()).arg(printer.resolution())
+                .arg(printer.pageRect().width()).arg(printer.pageRect().height()).arg(static_cast<int>(printer.outputFormat())));
 
         printer.setDocName(title);
         QPrintDialog printDialog(&printer, this);
