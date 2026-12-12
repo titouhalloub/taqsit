@@ -1167,12 +1167,9 @@ private:
     }
 
     void printHtml(const QString& title, const QString& html) {
-        if (QPrinterInfo::availablePrinters().isEmpty()) {
-            QMessageBox::information(this, QStringLiteral("لا توجد طابعة مثبتة"),
-                QStringLiteral("لم يعثر البرنامج على طابعة في Windows. ثبّت طابعة فعلية أو طابعة افتراضية مثل Microsoft Print to PDF، ثم أعد المحاولة. يمكنك حالياً استخدام خيار تصدير PDF."));
-            return;
-        }
-
+        // Do not block the print dialog based on QPrinterInfo's enumeration:
+        // Windows can expose printers through the native dialog even when Qt's
+        // cached availablePrinters() list is empty or stale.
         QPrinter printer(QPrinter::HighResolution);
         printer.setPageSize(QPageSize(QPageSize::A4));
         printer.setPageMargins(QMarginsF(15, 16, 15, 16), QPageLayout::Millimeter);
@@ -1232,13 +1229,18 @@ private:
         auto* actions = new QHBoxLayout;
         auto* print = new QPushButton(QStringLiteral("طباعة التقرير كاملاً"), &dialog);
         auto* printSelected = new QPushButton(QStringLiteral("طباعة الصفوف المحددة"), &dialog);
-        auto* pdf = new QPushButton(QStringLiteral("تصدير التقرير PDF"), &dialog);
+        auto* pdf = new QPushButton(QStringLiteral("تصدير التقرير كاملاً PDF"), &dialog);
+        auto* pdfSelected = new QPushButton(QStringLiteral("تصدير المحدد PDF"), &dialog);
         auto* close = new QPushButton(QStringLiteral("إغلاق"), &dialog);
         print->setIcon(style()->standardIcon(QStyle::SP_DialogApplyButton));
         printSelected->setIcon(style()->standardIcon(QStyle::SP_DialogApplyButton));
         pdf->setIcon(style()->standardIcon(QStyle::SP_DialogSaveButton));
+        pdfSelected->setIcon(style()->standardIcon(QStyle::SP_DialogSaveButton));
         printSelected->setEnabled(false);
-        actions->addWidget(print); actions->addWidget(printSelected); actions->addWidget(pdf); actions->addStretch(); actions->addWidget(close);
+        pdfSelected->setEnabled(false);
+        actions->addWidget(print); actions->addWidget(printSelected);
+        actions->addWidget(pdf); actions->addWidget(pdfSelected);
+        actions->addStretch(); actions->addWidget(close);
         root->addLayout(actions);
 
         QString reportHtml;
@@ -1363,19 +1365,18 @@ private:
                 }
             }
         });
-        connect(table, &QTableWidget::itemSelectionChanged, &dialog, [table, printSelected] {
-            printSelected->setEnabled(!table->selectionModel()->selectedRows().isEmpty());
+        connect(table, &QTableWidget::itemSelectionChanged, &dialog, [table, printSelected, pdfSelected] {
+            const bool hasSelection = !table->selectionModel()->selectedRows().isEmpty();
+            printSelected->setEnabled(hasSelection);
+            pdfSelected->setEnabled(hasSelection);
         });
         connect(print, &QPushButton::clicked, &dialog, [&] {
             if (reportHtml.isEmpty()) load();
             if (!reportHtml.isEmpty()) printHtml(QStringLiteral("طباعة تقرير التحصيل"), reportHtml);
         });
-        connect(printSelected, &QPushButton::clicked, &dialog, [&] {
-            if (reportHtml.isEmpty()) load();
-            if (reportHtml.isEmpty()) return;
-            auto selected = table->selectionModel()->selectedRows();
-            if (selected.isEmpty()) return;
-            std::sort(selected.begin(), selected.end(), [](const QModelIndex& a, const QModelIndex& b) { return a.row() < b.row(); });
+        const auto selectedReportHtml = [&]() -> QString {
+            const auto selected = table->selectionModel()->selectedRows();
+            if (selected.isEmpty()) return {};
             QString selectedRowsHtml;
             for (const auto& index : selected) {
                 const int row = index.row();
@@ -1389,16 +1390,40 @@ private:
             QString selectedHtml = reportHtml;
             const int bodyStart = selectedHtml.indexOf(QStringLiteral("<tbody>"));
             const int bodyEnd = selectedHtml.indexOf(QStringLiteral("</tbody>"), bodyStart);
-            if (bodyStart >= 0 && bodyEnd > bodyStart)
-                selectedHtml.replace(bodyStart, bodyEnd + 8 - bodyStart, QStringLiteral("<tbody>") + selectedRowsHtml + QStringLiteral("</tbody>"));
-            selectedHtml.replace(QStringLiteral("<table class='data'>"),
-                QStringLiteral("<div class='meta'>عدد الحركات التي اخترتها بالماوس للطباعة: %1</div><table class='data'>").arg(selected.size()));
-            selectedHtml.replace(QStringLiteral("تقرير حركة التحصيل"), QStringLiteral("تقرير حركة التحصيل — المحدد"));
-            printHtml(QStringLiteral("طباعة الصفوف المحددة"), selectedHtml);
+            if (bodyStart < 0 || bodyEnd <= bodyStart) return {};
+            selectedHtml.replace(bodyStart, bodyEnd + 8 - bodyStart,
+                QStringLiteral("<tbody>") + selectedRowsHtml + QStringLiteral("</tbody>"));
+            selectedHtml.replace(QStringLiteral("<div class='meta'>"),
+                QStringLiteral("<div class='meta'>عدد الحركات المحددة: %1 &nbsp; | &nbsp; ").arg(selected.size()));
+            selectedHtml.replace(QStringLiteral("تقرير حركة التحصيل"),
+                QStringLiteral("تقرير حركة التحصيل — المحدد"));
+            return selectedHtml;
+        };
+        connect(printSelected, &QPushButton::clicked, &dialog, [&] {
+            if (reportHtml.isEmpty()) load();
+            if (reportHtml.isEmpty()) return;
+            const auto html = selectedReportHtml();
+            if (html.isEmpty()) {
+                QMessageBox::warning(&dialog, QStringLiteral("لا توجد صفوف محددة"),
+                    QStringLiteral("حدد صفاً واحداً أو أكثر بالماوس أولاً."));
+                return;
+            }
+            printHtml(QStringLiteral("طباعة الصفوف المحددة"), html);
         });
         connect(pdf, &QPushButton::clicked, &dialog, [&] {
             if (reportHtml.isEmpty()) load();
-            if (!reportHtml.isEmpty()) savePdf(QStringLiteral("تصدير تقرير التحصيل"), reportHtml);
+            if (!reportHtml.isEmpty()) savePdf(QStringLiteral("تصدير التقرير كاملاً"), reportHtml);
+        });
+        connect(pdfSelected, &QPushButton::clicked, &dialog, [&] {
+            if (reportHtml.isEmpty()) load();
+            if (reportHtml.isEmpty()) return;
+            const auto html = selectedReportHtml();
+            if (html.isEmpty()) {
+                QMessageBox::warning(&dialog, QStringLiteral("لا توجد صفوف محددة"),
+                    QStringLiteral("حدد صفاً واحداً أو أكثر بالماوس أولاً."));
+                return;
+            }
+            savePdf(QStringLiteral("تصدير الصفوف المحددة PDF"), html);
         });
         connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
         load();
