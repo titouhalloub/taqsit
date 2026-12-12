@@ -20,7 +20,7 @@
 #include <QGridLayout>
 #include <QPrinter>
 #include <QPrinterInfo>
-#include <QPrintDialog>
+#include <QPrintPreviewDialog>
 #include <QTextDocument>
 #include <QPageSize>
 #include <QPageLayout>
@@ -1167,25 +1167,27 @@ private:
     }
 
     void printHtml(const QString& title, const QString& html) {
-        // Do not block the print dialog based on QPrinterInfo's enumeration:
-        // Windows can expose printers through the native dialog even when Qt's
-        // cached availablePrinters() list is empty or stale.
         QPrinter printer(QPrinter::HighResolution);
         printer.setPageSize(QPageSize(QPageSize::A4));
         printer.setPageMargins(QMarginsF(15, 16, 15, 16), QPageLayout::Millimeter);
-        QPrintDialog dialog(&printer, this);
-        dialog.setWindowTitle(title);
-        if (dialog.exec() != QDialog::Accepted) return;
 
+        // Keep both objects alive for the entire preview session. Qt's preview
+        // dialog owns the print workflow and opens the native printer chooser
+        // only when the user presses Print.
         QTextDocument document;
         document.setDefaultFont(QFont(QStringLiteral("Arial"), 10));
         document.setPageSize(QPageSize(QPageSize::A4).size(QPageSize::Point));
         document.setDocumentMargin(12);
         document.setHtml(html);
-        document.print(&printer);
-        if (printer.printerState() == QPrinter::Error) {
-            QMessageBox::critical(this, QStringLiteral("فشلت الطباعة"), QStringLiteral("تعذر إرسال المستند إلى الطابعة."));
-        }
+
+        QPrintPreviewDialog preview(&printer, this);
+        preview.setWindowTitle(title);
+        preview.setWindowState(preview.windowState() | Qt::WindowMaximized);
+        connect(&preview, &QPrintPreviewDialog::paintRequested, &preview,
+            [&document](QPrinter* targetPrinter) {
+                document.print(targetPrinter);
+            });
+        preview.exec();
     }
 
     void openReports() {
