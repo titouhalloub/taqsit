@@ -9,7 +9,8 @@ ApplicationWindow {
     visible: true
     title: qsTr("تقسيط")
     color: "#F5F7FA"
-    layoutDirection: Qt.RightToLeft
+    LayoutMirroring.enabled: true
+    LayoutMirroring.childrenInherit: true
 
     property string activePage: "home"
     property var beneficiaryRows: []
