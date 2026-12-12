@@ -13,6 +13,13 @@
 #include <QRadioButton>
 #include <QGroupBox>
 #include <QDateTime>
+#include <QTextStream>
+#include <QFile>
+#include <QUrl>
+#include <QPixmap>
+#include <QPainter>
+#include <QImage>
+#include <QDesktopServices>
 #include <QCoreApplication>
 #include <QIcon>
 #include <QStyle>
@@ -20,7 +27,7 @@
 #include <QGridLayout>
 #include <QPrinter>
 #include <QPrinterInfo>
-#include <QPrintPreviewDialog>
+#include <QPrintDialog>
 #include <QTextDocument>
 #include <QPageSize>
 #include <QPageLayout>
@@ -1167,27 +1174,138 @@ private:
     }
 
     void printHtml(const QString& title, const QString& html) {
-        QPrinter printer(QPrinter::HighResolution);
+        // Diagnostics: appended to %TEMP%\taqsit-print.log on every print attempt.
+        const auto log = [](const QString& line) {
+            QFile file(QDir::temp().filePath(QStringLiteral("taqsit-print.log")));
+            if (!file.open(QIODevice::Append | QIODevice::Text)) return;
+            QTextStream out(&file);
+            out.setCodec("UTF-8");
+            out << QDateTime::currentDateTime().toString(Qt::ISODateWithMs) << "  " << line << "\n";
+        };
+
+        // Keep the printer alive until both preview and print dialog have closed.
+        const QList<QPrinterInfo> printers = QPrinterInfo::availablePrinters();
+        log(QStringLiteral("==== printHtml '%1' qt=%2 html.size=%3").arg(title, QString::fromLatin1(qVersion())).arg(html.size()));
+        log(QStringLiteral("availablePrinters=%1 default='%2' platform=%3")
+                .arg(printers.size()).arg(QPrinterInfo::defaultPrinter().printerName(), QGuiApplication::platformName()));
+        for (const auto& info : printers)
+            log(QStringLiteral("  printer '%1' null=%2 default=%3 state=%4")
+                    .arg(info.printerName()).arg(info.isNull()).arg(info.isDefault()).arg(static_cast<int>(info.state())));
+        if (printers.isEmpty()) {
+            QMessageBox::warning(this, QStringLiteral("تعذر الوصول إلى الطابعات"),
+                QStringLiteral("لم تتمكن Qt من الحصول على قائمة الطابعات من Windows. تحقق من خدمة Print Spooler ثم أعد تشغيل التطبيق. يمكنك حالياً استخدام خيار تصدير PDF."));
+            return;
+        }
+
+        QPrinterInfo selectedPrinter = QPrinterInfo::defaultPrinter();
+        if (selectedPrinter.isNull()) selectedPrinter = printers.first();
+
+        QPrinter printer(selectedPrinter, QPrinter::HighResolution);
+        if (!printer.isValid()) {
+            QMessageBox::critical(this, QStringLiteral("تعذر تهيئة الطابعة"),
+                QStringLiteral("عثر التطبيق على الطابعة «%1» لكنه لم يتمكن من تهيئتها. جرّب اختيار طابعة افتراضية في إعدادات Windows ثم أعد المحاولة.")
+                    .arg(selectedPrinter.printerName().toHtmlEscaped()));
+            return;
+        }
         printer.setPageSize(QPageSize(QPageSize::A4));
         printer.setPageMargins(QMarginsF(15, 16, 15, 16), QPageLayout::Millimeter);
+        log(QStringLiteral("selected='%1' valid=%2 res=%3 pageRect=%4x%5 outputFormat=%6")
+                .arg(selectedPrinter.printerName()).arg(printer.isValid()).arg(printer.resolution())
+                .arg(printer.pageRect().width()).arg(printer.pageRect().height()).arg(static_cast<int>(printer.outputFormat())));
 
-        // Keep both objects alive for the entire preview session. Qt's preview
-        // dialog owns the print workflow and opens the native printer chooser
-        // only when the user presses Print.
         QTextDocument document;
         document.setDefaultFont(QFont(QStringLiteral("Arial"), 10));
         document.setPageSize(QPageSize(QPageSize::A4).size(QPageSize::Point));
         document.setDocumentMargin(12);
         document.setHtml(html);
+        log(QStringLiteral("document pageCount=%1 size=%2x%3 empty=%4")
+                .arg(document.pageCount()).arg(document.size().width()).arg(document.size().height()).arg(document.isEmpty()));
 
-        QPrintPreviewDialog preview(&printer, this);
-        preview.setWindowTitle(title);
-        preview.setWindowState(preview.windowState() | Qt::WindowMaximized);
-        connect(&preview, &QPrintPreviewDialog::paintRequested, &preview,
-            [&document](QPrinter* targetPrinter) {
-                document.print(targetPrinter);
+        // Own preview: render the pages to images ourselves. This never touches a
+        // printer driver, so the preview cannot be blank because of a printer problem.
+        const QSizeF pageSize = document.pageSize();
+        const int pageCount = qMax(1, document.pageCount());
+        const qreal scale = 1.4;
+        QList<QPixmap> pages;
+        for (int i = 0; i < pageCount; ++i) {
+            QImage image(int(pageSize.width() * scale) + 1, int(pageSize.height() * scale) + 1, QImage::Format_ARGB32);
+            image.fill(Qt::white);
+            QPainter painter(&image);
+            painter.setRenderHint(QPainter::TextAntialiasing);
+            painter.scale(scale, scale);
+            const QRectF clip(0, i * pageSize.height(), pageSize.width(), pageSize.height());
+            painter.translate(0, -clip.top());
+            painter.setClipRect(clip);
+            document.drawContents(&painter, clip);
+            painter.end();
+            pages.append(QPixmap::fromImage(image));
+        }
+        log(QStringLiteral("preview rendered %1 page(s), page=%2x%3").arg(pages.size()).arg(pageSize.width()).arg(pageSize.height()));
+
+        bool printRequested = false;
+        {
+            QDialog previewDialog(this);
+            previewDialog.setWindowTitle(title + QStringLiteral(" — معاينة قبل الطباعة"));
+            previewDialog.setLayoutDirection(Qt::RightToLeft);
+            previewDialog.resize(920, 780);
+            auto* layout = new QVBoxLayout(&previewDialog);
+            auto* scroll = new QScrollArea(&previewDialog);
+            scroll->setWidgetResizable(true);
+            scroll->setBackgroundRole(QPalette::Dark);
+            auto* content = new QWidget;
+            auto* pagesLayout = new QVBoxLayout(content);
+            pagesLayout->setSpacing(14);
+            for (const QPixmap& pixmap : pages) {
+                auto* label = new QLabel(content);
+                label->setPixmap(pixmap);
+                pagesLayout->addWidget(label, 0, Qt::AlignHCenter);
+            }
+            scroll->setWidget(content);
+            layout->addWidget(scroll, 1);
+
+            auto* actions = new QHBoxLayout();
+            auto* printButton = new QPushButton(QStringLiteral("طباعة"), &previewDialog);
+            auto* closeButton = new QPushButton(QStringLiteral("إغلاق"), &previewDialog);
+            printButton->setDefault(true);
+            actions->addStretch();
+            actions->addWidget(printButton);
+            actions->addWidget(closeButton);
+            layout->addLayout(actions);
+            connect(printButton, &QPushButton::clicked, &previewDialog, [&] {
+                printRequested = true;
+                previewDialog.accept();
             });
-        preview.exec();
+            connect(closeButton, &QPushButton::clicked, &previewDialog, &QDialog::reject);
+            previewDialog.exec();
+        }
+
+        if (!printRequested) return;
+
+        printer.setDocName(title);
+        QPrintDialog printDialog(&printer, this);
+        printDialog.setWindowTitle(QStringLiteral("إعدادات الطباعة"));
+        const int dialogResult = printDialog.exec();
+        log(QStringLiteral("QPrintDialog result=%1 printer='%2'").arg(dialogResult).arg(printer.printerName()));
+        if (dialogResult != QDialog::Accepted) return;
+
+        document.print(&printer);
+        log(QStringLiteral("print done state=%1 printer='%2'").arg(static_cast<int>(printer.printerState())).arg(printer.printerName()));
+        if (printer.printerState() == QPrinter::Error) {
+            const auto answer = QMessageBox::question(this, QStringLiteral("فشلت الطباعة"),
+                QStringLiteral("رفض Windows بدء الطباعة على الطابعة «%1». هل تريد فتح المستند كملف PDF لطباعته من برنامج عرض PDF؟")
+                    .arg(printer.printerName().toHtmlEscaped()));
+            if (answer == QMessageBox::Yes) {
+                const QString pdfPath = QDir::temp().filePath(QStringLiteral("taqsit-print-%1.pdf")
+                    .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"))));
+                QPrinter pdfPrinter(QPrinter::HighResolution);
+                pdfPrinter.setOutputFormat(QPrinter::PdfFormat);
+                pdfPrinter.setOutputFileName(pdfPath);
+                pdfPrinter.setPageSize(QPageSize(QPageSize::A4));
+                pdfPrinter.setPageMargins(QMarginsF(15, 16, 15, 16), QPageLayout::Millimeter);
+                document.print(&pdfPrinter);
+                QDesktopServices::openUrl(QUrl::fromLocalFile(pdfPath));
+            }
+        }
     }
 
     void openReports() {
