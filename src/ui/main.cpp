@@ -59,6 +59,7 @@
 #include <QStandardPaths>
 #include <QTableWidget>
 #include <QTableWidgetItem>
+#include <QTabWidget>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -291,6 +292,9 @@ public:
         beneficiaryHeader->addStretch();
         beneficiaryHeader->addWidget(editBeneficiaryButton);
         root->addLayout(beneficiaryHeader);
+        beneficiaryFilter_ = new QLineEdit(this);
+        beneficiaryFilter_->setPlaceholderText(QStringLiteral("ابحث باسم المستفيد أو رقمه أو هاتفه..."));
+        root->addWidget(beneficiaryFilter_);
         beneficiariesTable_ = makeTable(
             {QStringLiteral("الرقم"), QStringLiteral("الاسم"), QStringLiteral("الهاتف"),
              QStringLiteral("العنوان"), QStringLiteral("الحالة")});
@@ -307,6 +311,9 @@ public:
         contractHeader->addStretch();
         contractHeader->addWidget(editContractButton);
         root->addLayout(contractHeader);
+        contractFilter_ = new QLineEdit(this);
+        contractFilter_->setPlaceholderText(QStringLiteral("ابحث في رقم العقد أو السلعة..."));
+        root->addWidget(contractFilter_);
         contractsTable_ = makeTable(
             {QStringLiteral("رقم العقد"), QStringLiteral("السلعة / الخدمة"),
              QStringLiteral("السعر"), QStringLiteral("التسبيق"),
@@ -318,6 +325,9 @@ public:
         auto* installmentsTitle = new QLabel(QStringLiteral("03  |  جدول أقساط العقد المحدد"));
         installmentsTitle->setStyleSheet(QStringLiteral("font-size: 13pt; font-weight: 800; color: #315875; padding-top: 5px;"));
         root->addWidget(installmentsTitle);
+        installmentFilter_ = new QLineEdit(this);
+        installmentFilter_->setPlaceholderText(QStringLiteral("ابحث برقم القسط أو تاريخ الاستحقاق أو الحالة..."));
+        root->addWidget(installmentFilter_);
         installmentsTable_ = makeTable(
             {QStringLiteral("القسط"), QStringLiteral("تاريخ الاستحقاق"),
              QStringLiteral("المبلغ"), QStringLiteral("المدفوع"), QStringLiteral("الحالة")});
@@ -333,6 +343,9 @@ public:
         obligationActions->addWidget(settleButton);
         obligationActions->addStretch();
         root->addLayout(obligationActions);
+        obligationFilter_ = new QLineEdit(this);
+        obligationFilter_->setPlaceholderText(QStringLiteral("ابحث باسم المستفيد أو رقم العقد..."));
+        root->addWidget(obligationFilter_);
         obligationsTable_ = makeTable({QStringLiteral("المستفيد"), QStringLiteral("رقم العقد"),
             QStringLiteral("الأصل"), QStringLiteral("المسدد"), QStringLiteral("المتبقي"), QStringLiteral("الحالة")});
         root->addWidget(obligationsTable_);
@@ -363,6 +376,87 @@ public:
         connect(aboutAction, &QAction::triggered, this, [this] { showAbout(); });
         connect(beneficiariesTable_, &QTableWidget::itemSelectionChanged, this, [this] { refreshContracts(); });
         connect(contractsTable_, &QTableWidget::itemSelectionChanged, this, [this] { refreshInstallments(); });
+        connect(beneficiaryFilter_, &QLineEdit::textChanged, this, [this](const QString& value) {
+            applyTableFilter(beneficiariesTable_, value, 0, 2);
+        });
+        connect(contractFilter_, &QLineEdit::textChanged, this, [this](const QString& value) {
+            applyTableFilter(contractsTable_, value, 0, 1);
+        });
+        connect(installmentFilter_, &QLineEdit::textChanged, this, [this](const QString& value) {
+            applyTableFilter(installmentsTable_, value, 0, 4);
+        });
+        connect(obligationFilter_, &QLineEdit::textChanged, this, [this](const QString& value) {
+            applyTableFilter(obligationsTable_, value, 0, 1);
+        });
+
+        // Separate fixed navigation/actions from the working tables. Each section
+        // is now a tab, so users no longer scroll through the entire application.
+        auto* topPanel = new QWidget(this);
+        topPanel->setLayoutDirection(Qt::RightToLeft);
+        auto* topLayout = new QVBoxLayout(topPanel);
+        topLayout->setContentsMargins(18, 12, 18, 8);
+        topLayout->setSpacing(8);
+        const auto moveRootItem = [root](QVBoxLayout* destination, QWidget* page) {
+            QLayoutItem* item = root->takeAt(0);
+            if (!item) return;
+            if (item->layout()) destination->addLayout(item->layout());
+            else if (item->widget()) {
+                item->widget()->setParent(page);
+                destination->addWidget(item->widget());
+            }
+            delete item;
+        };
+        moveRootItem(topLayout, topPanel); // brand row
+        moveRootItem(topLayout, topPanel); // dashboard summary
+        moveRootItem(topLayout, topPanel); // fixed menu bar
+
+        auto* quickActions = new QHBoxLayout();
+        const auto addQuickAction = [topPanel, quickActions](const QString& caption, QAction* action) {
+            auto* button = new QPushButton(caption, topPanel);
+            button->setIcon(action->icon());
+            QObject::connect(button, &QPushButton::clicked, action, &QAction::trigger);
+            quickActions->addWidget(button);
+        };
+        addQuickAction(QStringLiteral("مستفيد جديد"), addBeneficiaryAction);
+        addQuickAction(QStringLiteral("عقد جديد"), addContractAction);
+        addQuickAction(QStringLiteral("تسجيل دفعة"), postPaymentAction);
+        addQuickAction(QStringLiteral("سجل الدفعات"), paymentHistoryAction);
+        addQuickAction(QStringLiteral("التقارير"), reportsAction);
+        quickActions->addStretch();
+        topLayout->addLayout(quickActions);
+
+        auto* tabs = new QTabWidget(this);
+        tabs->setLayoutDirection(Qt::RightToLeft);
+        tabs->setDocumentMode(true);
+        auto* beneficiariesPage = new QWidget(tabs);
+        auto* beneficiariesLayout = new QVBoxLayout(beneficiariesPage);
+        beneficiariesLayout->setContentsMargins(18, 14, 18, 18);
+        beneficiariesLayout->setSpacing(10);
+        for (int i = 0; i < 3; ++i) moveRootItem(beneficiariesLayout, beneficiariesPage);
+
+        auto* contractsPage = new QWidget(tabs);
+        auto* contractsLayout = new QVBoxLayout(contractsPage);
+        contractsLayout->setContentsMargins(18, 14, 18, 18);
+        contractsLayout->setSpacing(10);
+        for (int i = 0; i < 6; ++i) moveRootItem(contractsLayout, contractsPage);
+
+        auto* obligationsPage = new QWidget(tabs);
+        auto* obligationsLayout = new QVBoxLayout(obligationsPage);
+        obligationsLayout->setContentsMargins(18, 14, 18, 18);
+        obligationsLayout->setSpacing(10);
+        while (root->count() > 0) moveRootItem(obligationsLayout, obligationsPage);
+
+        tabs->addTab(beneficiariesPage, style()->standardIcon(QStyle::SP_DirHomeIcon), QStringLiteral("المستفيدون"));
+        tabs->addTab(contractsPage, style()->standardIcon(QStyle::SP_FileDialogDetailedView), QStringLiteral("العقود والأقساط"));
+        tabs->addTab(obligationsPage, style()->standardIcon(QStyle::SP_MessageBoxWarning), QStringLiteral("الديون والمتأخرات"));
+
+        windowLayout->removeWidget(scroll);
+        QWidget* oldContent = scroll->takeWidget();
+        if (oldContent) oldContent->deleteLater();
+        scroll->deleteLater();
+        windowLayout->addWidget(topPanel);
+        windowLayout->addWidget(tabs, 1);
+
         refreshBeneficiaries();
         refreshObligations(taqsit::ObligationKind::DeferredDebt);
         refreshDashboard();
@@ -384,6 +478,18 @@ private:
         table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
         table->verticalHeader()->setVisible(false);
         return table;
+    }
+
+    void applyTableFilter(QTableWidget* table, const QString& text, int firstColumn, int lastColumn) {
+        const QString needle = text.trimmed();
+        for (int row = 0; row < table->rowCount(); ++row) {
+            bool matches = needle.isEmpty();
+            for (int column = firstColumn; !matches && column <= lastColumn; ++column) {
+                const auto* cell = table->item(row, column);
+                if (cell && cell->text().contains(needle, Qt::CaseInsensitive)) matches = true;
+            }
+            table->setRowHidden(row, !matches);
+        }
     }
 
     std::int64_t selectedId(QTableWidget* table) const {
@@ -410,6 +516,7 @@ private:
             }
             contractsTable_->setRowCount(0);
             installmentsTable_->setRowCount(0);
+            applyTableFilter(beneficiariesTable_, beneficiaryFilter_->text(), 0, 2);
         } catch (const std::exception& error) {
             showError(QStringLiteral("تعذر تحميل المستفيدين"), error);
         }
@@ -435,6 +542,7 @@ private:
                 contractsTable_->setItem(row, 5, new QTableWidgetItem(QString::number(item.installmentCount)));
                 contractsTable_->setItem(row, 6, new QTableWidgetItem(statusText(item.status)));
             }
+            applyTableFilter(contractsTable_, contractFilter_->text(), 0, 1);
         } catch (const std::exception& error) {
             showError(QStringLiteral("تعذر تحميل العقود"), error);
         }
@@ -458,6 +566,7 @@ private:
                 installmentsTable_->setItem(row, 4, new QTableWidgetItem(statusText(item.status)));
             }
             if (!rows.empty()) installmentsTable_->setCurrentCell(0, 0);
+            applyTableFilter(installmentsTable_, installmentFilter_->text(), 0, 4);
         } catch (const std::exception& error) {
             showError(QStringLiteral("تعذر تحميل الأقساط"), error);
         }
@@ -856,6 +965,7 @@ private:
                 obligationsTable_->setItem(row, 5, new QTableWidgetItem(statusText(item.status)));
                 outstandingTotal += item.outstandingAmount.dinars();
             }
+            applyTableFilter(obligationsTable_, obligationFilter_->text(), 0, 1);
             const QString kindLabel = kind == taqsit::ObligationKind::DeferredDebt
                 ? QStringLiteral("الديون المستقلة") : QStringLiteral("المتأخرات");
             obligationsSummary_->setText(QStringLiteral("%1: %2 سجلّاً  |  إجمالي الرصيد المتبقي: %3")
@@ -931,6 +1041,9 @@ private:
         dialog.setLayoutDirection(Qt::RightToLeft);
         dialog.resize(900, 520);
         auto* layout = new QVBoxLayout(&dialog);
+        auto* historyFilter = new QLineEdit(&dialog);
+        historyFilter->setPlaceholderText(QStringLiteral("ابحث باسم المستفيد أو رقم العقد..."));
+        layout->addWidget(historyFilter);
         auto* table = makeTable({QStringLiteral("رقم العملية"), QStringLiteral("رقم الوصل"),
             QStringLiteral("التاريخ"), QStringLiteral("المستفيد"), QStringLiteral("العقد"),
             QStringLiteral("المبلغ"), QStringLiteral("الحالة")});
@@ -968,9 +1081,24 @@ private:
                 status->setData(Qt::UserRole, QString::fromStdString(item.status));
                 table->setItem(row, 6, status);
             }
+            for (int row = 0; row < table->rowCount(); ++row) {
+                const QString needle = historyFilter->text().trimmed();
+                const bool matches = needle.isEmpty()
+                    || table->item(row, 3)->text().contains(needle, Qt::CaseInsensitive)
+                    || table->item(row, 4)->text().contains(needle, Qt::CaseInsensitive);
+                table->setRowHidden(row, !matches);
+            }
             reverseButton->setEnabled(false);
         };
         refresh();
+        connect(historyFilter, &QLineEdit::textChanged, &dialog, [table](const QString& value) {
+            for (int row = 0; row < table->rowCount(); ++row) {
+                const bool matches = value.trimmed().isEmpty()
+                    || table->item(row, 3)->text().contains(value.trimmed(), Qt::CaseInsensitive)
+                    || table->item(row, 4)->text().contains(value.trimmed(), Qt::CaseInsensitive);
+                table->setRowHidden(row, !matches);
+            }
+        });
         connect(table, &QTableWidget::itemSelectionChanged, &dialog, [table, reverseButton, printReceiptButton, receiptButton] {
             const int row = table->currentRow();
             reverseButton->setEnabled(row >= 0 && table->item(row, 6) &&
@@ -1330,6 +1458,10 @@ private:
         from->setCalendarPopup(true); to->setCalendarPopup(true);
         from->setDisplayFormat(QStringLiteral("yyyy-MM-dd")); to->setDisplayFormat(QStringLiteral("yyyy-MM-dd"));
         auto* status = new QComboBox(&dialog);
+        auto* beneficiarySearch = new QLineEdit(&dialog);
+        beneficiarySearch->setPlaceholderText(QStringLiteral("اسم المستفيد"));
+        auto* contractSearch = new QLineEdit(&dialog);
+        contractSearch->setPlaceholderText(QStringLiteral("رقم العقد"));
         status->addItem(QStringLiteral("كل الحركات"), QStringLiteral("all"));
         status->addItem(QStringLiteral("الدفعات المسجلة فقط"), QStringLiteral("posted"));
         status->addItem(QStringLiteral("الحركات المعكوسة فقط"), QStringLiteral("reversed"));
@@ -1338,6 +1470,8 @@ private:
         filters->addWidget(new QLabel(QStringLiteral("إلى:")));
         filters->addWidget(to);
         filters->addWidget(status);
+        filters->addWidget(beneficiarySearch);
+        filters->addWidget(contractSearch);
         auto* refresh = new QPushButton(QStringLiteral("عرض التقرير"), &dialog);
         filters->addWidget(refresh);
         root->addLayout(filters);
@@ -1388,7 +1522,9 @@ private:
                 "UNION ALL "
                 "SELECT 'إضافي-'||a.receipt_number,a.paid_at,b.full_name,c.contract_number,a.amount_dzd,a.status,a.id+1000000000 "
                 "FROM additional_payments a JOIN contracts c ON c.id=a.contract_id JOIN beneficiaries b ON b.id=c.beneficiary_id) "
-                "WHERE date(paid_at)>=date(?) AND date(paid_at)<=date(?) AND (?='all' OR status=?) ORDER BY paid_at,sort_id";
+                "WHERE date(paid_at)>=date(?) AND date(paid_at)<=date(?) AND (?='all' OR status=?) "
+                "AND (?='' OR instr(lower(full_name),lower(?))>0) "
+                "AND (?='' OR instr(lower(contract_number),lower(?))>0) ORDER BY paid_at,sort_id";
             if (sqlite3_prepare_v2(database_.handle(), sql, -1, &query, nullptr) != SQLITE_OK)
                 throw std::runtime_error(sqlite3_errmsg(database_.handle()));
             const auto fromText = from->date().toString(Qt::ISODate).toStdString();
@@ -1397,6 +1533,12 @@ private:
             sqlite3_bind_text(query, 2, toText.c_str(), -1, SQLITE_TRANSIENT);
             sqlite3_bind_text(query, 3, statusValue.c_str(), -1, SQLITE_TRANSIENT);
             sqlite3_bind_text(query, 4, statusValue.c_str(), -1, SQLITE_TRANSIENT);
+            const auto beneficiaryNeedle = beneficiarySearch->text().trimmed().toUtf8();
+            const auto contractNeedle = contractSearch->text().trimmed().toUtf8();
+            sqlite3_bind_text(query, 5, beneficiaryNeedle.constData(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(query, 6, beneficiaryNeedle.constData(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(query, 7, contractNeedle.constData(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(query, 8, contractNeedle.constData(), -1, SQLITE_TRANSIENT);
             table->setRowCount(0);
             qint64 postedTotal = 0, reversedTotal = 0;
             int row = 0;
@@ -1477,6 +1619,16 @@ private:
             }
         });
         connect(status, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, [&] {
+            try { load(); } catch (const std::exception& error) {
+                QMessageBox::critical(&dialog, QStringLiteral("تعذر تحديث التقرير"), QString::fromUtf8(error.what()));
+            }
+        });
+        connect(beneficiarySearch, &QLineEdit::textChanged, &dialog, [&] {
+            try { load(); } catch (const std::exception& error) {
+                QMessageBox::critical(&dialog, QStringLiteral("تعذر تحديث التقرير"), QString::fromUtf8(error.what()));
+            }
+        });
+        connect(contractSearch, &QLineEdit::textChanged, &dialog, [&] {
             try { load(); } catch (const std::exception& error) {
                 QMessageBox::critical(&dialog, QStringLiteral("تعذر تحديث التقرير"), QString::fromUtf8(error.what()));
             }
@@ -1755,9 +1907,13 @@ private:
     taqsit::BeneficiaryService beneficiaries_;
     taqsit::ContractService contracts_;
     QTableWidget* beneficiariesTable_ = nullptr;
+    QLineEdit* beneficiaryFilter_ = nullptr;
     QTableWidget* contractsTable_ = nullptr;
+    QLineEdit* contractFilter_ = nullptr;
     QTableWidget* installmentsTable_ = nullptr;
+    QLineEdit* installmentFilter_ = nullptr;
     QTableWidget* obligationsTable_ = nullptr;
+    QLineEdit* obligationFilter_ = nullptr;
     QComboBox* obligationKind_ = nullptr;
     QLabel* dashboardLabel_ = nullptr;
     QLabel* obligationsSummary_ = nullptr;
