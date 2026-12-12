@@ -9,6 +9,7 @@
 #include "application/master_data_service.h"
 #include "storage/database.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cstdio>
 #include <fstream>
