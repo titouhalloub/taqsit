@@ -48,6 +48,18 @@ std::string numbered(const char* prefix, std::int64_t value) {
     return out.str();
 }
 
+std::string jsonQuote(const std::string& value) {
+    std::string result = "\"";
+    for (const char ch : value) {
+        if (ch == '\\' || ch == '"') result += '\\';
+        if (ch == '\n') { result += "\\n"; continue; }
+        if (ch == '\r') { result += "\\r"; continue; }
+        result += ch;
+    }
+    result += '"';
+    return result;
+}
+
 std::string dateString(Date d) {
     std::ostringstream out;
     out << std::setw(4) << std::setfill('0') << d.year << '-'
@@ -113,6 +125,37 @@ std::vector<BeneficiaryListItem> BeneficiaryService::list() const {
         });
     }
     return result;
+}
+
+void BeneficiaryService::update(std::int64_t beneficiaryId, const std::string& fullName,
+                                  const std::string& phone, const std::string& address) {
+    if (beneficiaryId <= 0) throw std::invalid_argument("Beneficiary ID must be positive");
+    if (fullName.empty()) throw std::invalid_argument("Beneficiary name is required");
+    sqlite3* db = database_.handle();
+    database_.execute("BEGIN IMMEDIATE;");
+    try {
+        Stmt before(db, "SELECT full_name, COALESCE(phone,''), COALESCE(address,'') FROM beneficiaries WHERE id=?");
+        before.integer(1, beneficiaryId);
+        if (!before.row()) throw std::invalid_argument("Beneficiary does not exist");
+        const auto oldName = before.value(0);
+        const auto oldPhone = before.value(1);
+        const auto oldAddress = before.value(2);
+        before.close();
+
+        Stmt update(db, "UPDATE beneficiaries SET full_name=?, phone=?, address=?, updated_at=CURRENT_TIMESTAMP WHERE id=?");
+        update.text(1, fullName); update.text(2, phone); update.text(3, address); update.integer(4, beneficiaryId);
+        update.done();
+        audit(db, "beneficiary", beneficiaryId, "updated",
+            std::string("{\"before\":{\"full_name\":") + jsonQuote(oldName) +
+            ",\"phone\":" + jsonQuote(oldPhone) + ",\"address\":" + jsonQuote(oldAddress) +
+            "},\"after\":{\"full_name\":" + jsonQuote(fullName) +
+            ",\"phone\":" + jsonQuote(phone) + ",\"address\":" + jsonQuote(address) + "}}",
+            "Beneficiary details corrected");
+        database_.execute("COMMIT;");
+    } catch (...) {
+        try { database_.execute("ROLLBACK;"); } catch (...) {}
+        throw;
+    }
 }
 
 void BeneficiaryService::close(std::int64_t beneficiaryId, const std::string& reason) {
@@ -226,6 +269,144 @@ ContractRecord ContractService::create(const NewContract& request) {
     }
 }
 
+
+void ContractService::update(std::int64_t contractId, const NewContract& request) {
+    if (contractId <= 0) throw std::invalid_argument("Contract ID must be positive");
+    if (request.beneficiaryId <= 0) throw std::invalid_argument("Beneficiary ID must be positive");
+
+    Money contractTotal = request.totalPrice;
+    std::string itemDescription = request.itemDescription;
+    std::vector<Money> salePrices;
+    if (!request.items.empty()) {
+        contractTotal = Money(0);
+        itemDescription.clear();
+        for (const auto& item : request.items) {
+            if (item.description.empty() || item.originalPrice.dinars() <= 0)
+                throw std::invalid_argument("Each contract item requires a description and positive original price");
+            const Money salePrice = calculateInstallmentSalePrice(item.originalPrice, item.interestRateBasisPoints);
+            salePrices.push_back(salePrice);
+            contractTotal = contractTotal + salePrice;
+            if (!itemDescription.empty()) itemDescription += "، ";
+            itemDescription += item.description;
+        }
+    }
+    if (itemDescription.empty()) throw std::invalid_argument("Item description is required");
+    if (contractTotal.dinars() <= 0 || request.downPayment.dinars() < 0 ||
+        request.downPayment > contractTotal) throw std::invalid_argument("Contract price or down payment is invalid");
+    if (request.installmentCount <= 0) throw std::invalid_argument("Installment count must be positive");
+    if (!request.firstDueDate.isValid()) throw std::invalid_argument("First due date is invalid");
+
+    sqlite3* db = database_.handle();
+    database_.execute("BEGIN IMMEDIATE;");
+    try {
+        Stmt current(db, "SELECT beneficiary_id,total_price_dzd,down_payment_dzd,installment_count,first_due_date,status FROM contracts WHERE id=?");
+        current.integer(1, contractId);
+        if (!current.row()) throw std::invalid_argument("Contract does not exist");
+        const auto oldBeneficiary = current.number(0);
+        const auto oldTotal = current.number(1);
+        const auto oldDown = current.number(2);
+        const auto oldCount = static_cast<int>(current.number(3));
+        const auto oldDueDate = current.value(4);
+        const auto oldStatus = current.value(5);
+        current.close();
+        if (oldStatus == "cancelled") throw std::invalid_argument("Cancelled contracts cannot be edited");
+        if (oldBeneficiary != request.beneficiaryId)
+            throw std::invalid_argument("A contract cannot be reassigned to another beneficiary");
+
+        struct OldItem {
+            std::string description;
+            std::int64_t originalPrice;
+            std::int64_t rate;
+            std::int64_t interest;
+            std::int64_t salePrice;
+        };
+        std::vector<OldItem> oldItems;
+        Stmt itemQuery(db, "SELECT description,original_price_dzd,interest_rate_basis_points,interest_amount_dzd,sale_price_dzd FROM contract_items WHERE contract_id=? ORDER BY line_number");
+        itemQuery.integer(1, contractId);
+        while (itemQuery.row()) oldItems.push_back({itemQuery.value(0), itemQuery.number(1), itemQuery.number(2), itemQuery.number(3), itemQuery.number(4)});
+        itemQuery.close();
+
+        const auto firstDue = dateString(request.firstDueDate);
+        const auto movementCount = database_.scalarInt(
+            "SELECT (SELECT COUNT(*) FROM payments WHERE contract_id=" + std::to_string(contractId) + ")"
+            " + (SELECT COUNT(*) FROM additional_payments WHERE contract_id=" + std::to_string(contractId) + ")"
+            " + (SELECT COUNT(*) FROM shortfall_events e JOIN installments i ON i.id=e.source_installment_id WHERE i.contract_id=" + std::to_string(contractId) + ")"
+            " + (SELECT COUNT(*) FROM installment_adjustments a JOIN installments i ON i.id=a.installment_id WHERE i.contract_id=" + std::to_string(contractId) + ")"
+            " + (SELECT COUNT(*) FROM installments WHERE contract_id=" + std::to_string(contractId) + " AND paid_amount_dzd>0);");
+
+        const Money financed = contractTotal - request.downPayment;
+        if (movementCount > 0) {
+            if (contractTotal.dinars() != oldTotal || request.downPayment.dinars() != oldDown ||
+                request.installmentCount != oldCount || firstDue != oldDueDate ||
+                request.items.size() != oldItems.size())
+                throw std::invalid_argument("This contract already has financial movements. Only item descriptions can be corrected; amounts, installments and dates are locked.");
+
+            for (std::size_t i = 0; i < request.items.size(); ++i) {
+                const auto& item = request.items[i];
+                const auto interest = calculateInstallmentInterest(item.originalPrice, item.interestRateBasisPoints);
+                const auto sale = item.originalPrice + interest;
+                if (item.originalPrice.dinars() != oldItems[i].originalPrice ||
+                    item.interestRateBasisPoints != oldItems[i].rate ||
+                    interest.dinars() != oldItems[i].interest || sale.dinars() != oldItems[i].salePrice)
+                    throw std::invalid_argument("This contract already has financial movements. Only item descriptions can be corrected.");
+                Stmt updateItem(db, "UPDATE contract_items SET description=? WHERE contract_id=? AND line_number=?");
+                updateItem.text(1, item.description); updateItem.integer(2, contractId);
+                updateItem.integer(3, static_cast<std::int64_t>(i + 1)); updateItem.done();
+            }
+            Stmt updateContract(db, "UPDATE contracts SET item_description=?,updated_at=CURRENT_TIMESTAMP WHERE id=?");
+            updateContract.text(1, itemDescription); updateContract.integer(2, contractId); updateContract.done();
+        } else {
+            const auto schedule = buildInstallmentSchedule(financed, request.installmentCount, request.firstDueDate);
+            Stmt updateContract(db,
+                "UPDATE contracts SET item_description=?,total_price_dzd=?,down_payment_dzd=?,financed_balance_dzd=?,"
+                "installment_count=?,installment_amount_dzd=?,first_due_date=?,status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?");
+            updateContract.text(1, itemDescription); updateContract.integer(2, contractTotal.dinars());
+            updateContract.integer(3, request.downPayment.dinars()); updateContract.integer(4, financed.dinars());
+            updateContract.integer(5, request.installmentCount);
+            updateContract.integer(6, financed.dinars() / request.installmentCount);
+            updateContract.text(7, firstDue); updateContract.text(8, financed.dinars() == 0 ? "completed" : "active");
+            updateContract.integer(9, contractId); updateContract.done();
+
+            Stmt deleteInstallments(db, "DELETE FROM installments WHERE contract_id=?");
+            deleteInstallments.integer(1, contractId); deleteInstallments.done();
+            Stmt deleteItems(db, "DELETE FROM contract_items WHERE contract_id=?");
+            deleteItems.integer(1, contractId); deleteItems.done();
+            if (request.items.empty()) {
+                Stmt legacy(db, "INSERT INTO contract_items(contract_id,line_number,description,original_price_dzd,interest_rate_basis_points,interest_amount_dzd,sale_price_dzd,is_legacy) VALUES(?,1,?,?,0,0,?,1)");
+                legacy.integer(1, contractId); legacy.text(2, itemDescription);
+                legacy.integer(3, contractTotal.dinars()); legacy.integer(4, contractTotal.dinars()); legacy.done();
+            } else {
+                for (std::size_t i = 0; i < request.items.size(); ++i) {
+                    const auto& item = request.items[i];
+                    const auto interest = calculateInstallmentInterest(item.originalPrice, item.interestRateBasisPoints);
+                    Stmt line(db, "INSERT INTO contract_items(contract_id,line_number,description,original_price_dzd,interest_rate_basis_points,interest_amount_dzd,sale_price_dzd,is_legacy) VALUES(?,?,?,?,?,?,?,0)");
+                    line.integer(1, contractId); line.integer(2, static_cast<std::int64_t>(i + 1));
+                    line.text(3, item.description); line.integer(4, item.originalPrice.dinars());
+                    line.integer(5, item.interestRateBasisPoints); line.integer(6, interest.dinars());
+                    line.integer(7, salePrices[i].dinars()); line.done();
+                }
+            }
+            for (const auto& installment : schedule) {
+                Stmt insert(db, "INSERT INTO installments(contract_id,sequence_number,due_date,scheduled_amount_dzd,status) VALUES(?,?,?,?,?)");
+                insert.integer(1, contractId); insert.integer(2, installment.sequenceNumber);
+                insert.text(3, dateString(installment.dueDate)); insert.integer(4, installment.scheduledAmount.dinars());
+                insert.text(5, installment.scheduledAmount.dinars() == 0 ? "paid" : "unpaid"); insert.done();
+            }
+        }
+
+        audit(db, "contract", contractId, "updated",
+            std::string("{\"item_description\":") + jsonQuote(itemDescription) +
+            ",\"total_price_dzd\":" + std::to_string(contractTotal.dinars()) +
+            ",\"down_payment_dzd\":" + std::to_string(request.downPayment.dinars()) +
+            ",\"installment_count\":" + std::to_string(request.installmentCount) +
+            ",\"first_due_date\":" + jsonQuote(firstDue) + "}",
+            movementCount > 0 ? "Contract descriptions corrected; financial history preserved" : "Contract terms corrected");
+        database_.execute("COMMIT;");
+    } catch (...) {
+        try { database_.execute("ROLLBACK;"); } catch (...) {}
+        throw;
+    }
+}
 
 std::vector<ContractListItem> ContractService::listForBeneficiary(std::int64_t beneficiaryId) const {
     if (beneficiaryId <= 0) throw std::invalid_argument("Beneficiary ID must be positive");

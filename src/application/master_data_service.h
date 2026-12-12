@@ -79,6 +79,8 @@ class BeneficiaryService {
 public:
     explicit BeneficiaryService(Database& database) : database_(database) {}
     BeneficiaryRecord create(const NewBeneficiary& request);
+    void update(std::int64_t beneficiaryId, const std::string& fullName,
+                const std::string& phone, const std::string& address);
     std::vector<BeneficiaryListItem> list() const;
     void close(std::int64_t beneficiaryId, const std::string& reason);
     void setActiveLimit(std::int64_t limit);
@@ -90,6 +92,7 @@ class ContractService {
 public:
     explicit ContractService(Database& database) : database_(database) {}
     ContractRecord create(const NewContract& request);
+    void update(std::int64_t contractId, const NewContract& request);
     std::vector<ContractListItem> listForBeneficiary(std::int64_t beneficiaryId) const;
     std::vector<InstallmentListItem> listInstallments(std::int64_t contractId) const;
 private:
