@@ -87,13 +87,7 @@ jobs:
           KEYSTORE="$RUNNER_TEMP/taqsit-debug.keystore"
           base64 --decode mobile/taqsit-debug.keystore.b64 > "$KEYSTORE"
           "$BUILD_TOOLS/zipalign" -f -p 4 "$APK_PATH" "$RUNNER_TEMP/taqsit-aligned.apk"
-          "$BUILD_TOOLS/apksigner" sign \\
-            --ks "$KEYSTORE" \\
-            --ks-key-alias androiddebugkey \\
-            --ks-pass pass:android \\
-            --key-pass pass:android \\
-            --out "$APK_PATH" \\
-            "$RUNNER_TEMP/taqsit-aligned.apk"
+          "$BUILD_TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --out "$APK_PATH" "$RUNNER_TEMP/taqsit-aligned.apk"
           "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK_PATH"
           "$BUILD_TOOLS/zipalign" -c -p 4 "$APK_PATH"
 
