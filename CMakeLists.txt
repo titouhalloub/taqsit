@@ -33,6 +33,16 @@ if(TAQSIT_BUILD_DESKTOP_UI)
     if(Qt5Widgets_FOUND AND Qt5PrintSupport_FOUND)
         add_executable(taqsit_desktop src/ui/main.cpp)
         target_link_libraries(taqsit_desktop PRIVATE taqsit_domain Qt5::Widgets Qt5::PrintSupport)
+        if(WIN32)
+            enable_language(RC)
+            target_sources(taqsit_desktop PRIVATE assets/taqsit.rc)
+            add_custom_command(TARGET taqsit_desktop POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:taqsit_desktop>/assets"
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${CMAKE_SOURCE_DIR}/assets/taqsit.ico"
+                    "$<TARGET_FILE_DIR:taqsit_desktop>/assets/taqsit.ico"
+            )
+        endif()
     else()
         message(STATUS "Qt 5.15 Widgets not found; skipping optional taqsit_desktop target")
     endif()
