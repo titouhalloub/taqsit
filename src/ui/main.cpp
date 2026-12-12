@@ -13,6 +13,7 @@
 #include <QRadioButton>
 #include <QGroupBox>
 #include <QDateTime>
+#include <QBuffer>
 #include <QTextStream>
 #include <QFile>
 #include <QUrl>
@@ -1603,8 +1604,7 @@ private:
                 ".empty{text-align:center;color:#718096;padding:22px!important;}"
                 ".footer{border-top:1px solid #dce5ee;margin-top:22px;padding-top:10px;color:#718096;font-size:8pt;}"
                 "</style></head><body dir='rtl'>"
-                "<div class='masthead'><div class='brand'><span style='display:inline-block;background:#173b59;color:#fff;padding:5px 12px;border-bottom:3px solid #20a6a1;border-radius:5px;margin-left:8px'>T</span> تقسيط | نظام إدارة المبيعات والتحصيل</div>"
-                "<h1>تقرير حركة التحصيل</h1><div class='subtitle'>كشف تفصيلي بالدفعات المسجلة والحركات المعكوسة</div></div>"
+                "%9<h1>تقرير حركة التحصيل</h1><div class='subtitle'>كشف تفصيلي بالدفعات المسجلة والحركات المعكوسة</div>"
                 "<div class='meta'><b>الفترة:</b> %1 &nbsp;&nbsp; <b>نوع الحركات:</b> %2"
                 " &nbsp;&nbsp; <b>تاريخ إعداد التقرير:</b> %3</div>"
                 "<table class='cards'><tr>"
@@ -1622,7 +1622,7 @@ private:
                      QString::number(row),
                      QString::number(static_cast<qlonglong>(postedTotal)),
                      QString::number(static_cast<qlonglong>(reversedTotal)),
-                     rowsHtml, emptyRow);
+                     rowsHtml, emptyRow).arg(agencyHeaderHtml());
             summary->setText(QStringLiteral("عدد الحركات: %1   |   الدفعات المسجلة: %2 دج   |   الحركات المعكوسة: %3 دج")
                 .arg(row).arg(static_cast<qlonglong>(postedTotal)).arg(static_cast<qlonglong>(reversedTotal)));
         };
@@ -1732,11 +1732,14 @@ private:
             [paymentId](const taqsit::PaymentListItem& item) { return item.id == paymentId; });
         if (found == rows.end()) throw std::runtime_error("Payment record not found");
         return QStringLiteral(
-            "<html><body dir='rtl'><h2 align='center'>وصل استلام — تقسيط</h2>"
-            "<p>رقم الوصل: %1</p><p>التاريخ: %2</p><p>المستفيد: %3</p>"
-            "<p>رقم العقد: %4</p><h3>المبلغ المستلم: %5 دج</h3>"
-            "<p>الحالة: %6</p><hr/><p>إمضاء المستلم: __________________</p></body></html>")
-            .arg(QString::fromStdString(found->receiptNumber).toHtmlEscaped(),
+            "<html><head><meta charset='utf-8'><style>body{font-family:Arial,'Tahoma',sans-serif;direction:rtl;color:#243247}"
+            "p{font-size:11pt}h2{color:#173b59}h3{color:#173b59;border:1px solid #dce5ee;padding:12px;background:#f4f7fb}</style></head>"
+            "<body dir='rtl'>%1<h2 align='center'>وصل استلام</h2>"
+            "<p>رقم الوصل: %2</p><p>التاريخ: %3</p><p>المستفيد: %4</p>"
+            "<p>رقم العقد: %5</p><h3>المبلغ المستلم: %6 دج</h3>"
+            "<p>الحالة: %7</p><hr/><p>إمضاء المستلم: __________________</p></body></html>")
+            .arg(agencyHeaderHtml(),
+                 QString::fromStdString(found->receiptNumber).toHtmlEscaped(),
                  QString::fromStdString(found->paidAt).toHtmlEscaped(),
                  QString::fromStdString(found->beneficiaryName).toHtmlEscaped(),
                  QString::fromStdString(found->contractNumber).toHtmlEscaped(),
@@ -1793,6 +1796,63 @@ private:
         dialog.exec();
     }
 
+    QString settingValue(const QString& key) const {
+        sqlite3_stmt* query = nullptr;
+        if (sqlite3_prepare_v2(database_.handle(), "SELECT value FROM settings WHERE key=?;", -1, &query, nullptr) != SQLITE_OK)
+            throw std::runtime_error(sqlite3_errmsg(database_.handle()));
+        const QByteArray encodedKey = key.toUtf8();
+        sqlite3_bind_text(query, 1, encodedKey.constData(), -1, SQLITE_TRANSIENT);
+        QString value;
+        if (sqlite3_step(query) == SQLITE_ROW) {
+            const auto* raw = sqlite3_column_text(query, 0);
+            value = QString::fromUtf8(raw ? reinterpret_cast<const char*>(raw) : "");
+        }
+        sqlite3_finalize(query);
+        return value;
+    }
+
+    void saveSetting(const QString& key, const QString& value) {
+        sqlite3_stmt* statement = nullptr;
+        const char* sql = "INSERT INTO settings(key,value,updated_at) VALUES(?,?,CURRENT_TIMESTAMP) "
+                          "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP;";
+        if (sqlite3_prepare_v2(database_.handle(), sql, -1, &statement, nullptr) != SQLITE_OK)
+            throw std::runtime_error(sqlite3_errmsg(database_.handle()));
+        const QByteArray encodedKey = key.toUtf8();
+        const QByteArray encodedValue = value.toUtf8();
+        sqlite3_bind_text(statement, 1, encodedKey.constData(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(statement, 2, encodedValue.constData(), -1, SQLITE_TRANSIENT);
+        const int result = sqlite3_step(statement);
+        sqlite3_finalize(statement);
+        if (result != SQLITE_DONE) throw std::runtime_error(sqlite3_errmsg(database_.handle()));
+    }
+
+    QString agencyHeaderHtml() const {
+        const auto field = [this](const QString& key) { return settingValue(QStringLiteral("agency_") + key).toHtmlEscaped(); };
+        const QString name = field(QStringLiteral("name"));
+        const QString owner = field(QStringLiteral("owner"));
+        const QString registration = field(QStringLiteral("registration"));
+        const QString address = field(QStringLiteral("address"));
+        const QString phone = field(QStringLiteral("phone"));
+        const QString email = field(QStringLiteral("email"));
+        const QString logo = settingValue(QStringLiteral("agency_logo_png_base64"));
+        QString contact;
+        if (!registration.isEmpty()) contact += QStringLiteral("<span>السجل التجاري: %1</span> &nbsp; ").arg(registration);
+        if (!address.isEmpty()) contact += QStringLiteral("<span>%1</span> &nbsp; ").arg(address);
+        if (!phone.isEmpty()) contact += QStringLiteral("<span>الهاتف: %1</span> &nbsp; ").arg(phone);
+        if (!email.isEmpty()) contact += QStringLiteral("<span>البريد: %1</span>").arg(email);
+        QString ownerLine;
+        if (!owner.isEmpty()) ownerLine = QStringLiteral("<div style='color:#52677b;font-size:9pt;margin-top:3px'>صاحب الوكالة: %1</div>").arg(owner);
+        QString logoHtml;
+        if (!logo.isEmpty())
+            logoHtml = QStringLiteral("<img src='data:image/png;base64,%1' style='max-width:105px;max-height:75px;object-fit:contain'/>").arg(logo);
+        return QStringLiteral(
+            "<div class='masthead' style='border-bottom:3px solid #315875;padding:0 0 12px 0;margin-bottom:18px'>"
+            "<table style='width:100%%;border:0'><tr><td style='width:115px;vertical-align:middle'>%1</td>"
+            "<td style='vertical-align:middle'><div style='font-size:18pt;font-weight:bold;color:#173b59'>%2</div>%3"
+            "<div style='font-size:8.5pt;color:#718096;margin-top:6px'>%4</div></td></tr></table></div>")
+            .arg(logoHtml, name.isEmpty() ? QStringLiteral("تقسيط") : name, ownerLine, contact);
+    }
+
     void openSettings() {
         QDialog dialog(this);
         dialog.setWindowTitle(QStringLiteral("إعدادات التطبيق"));
@@ -1809,6 +1869,77 @@ private:
             "SELECT CAST(COALESCE((SELECT value FROM settings WHERE key='active_beneficiary_limit'),'1000') AS INTEGER);")));
         form->addRow(QStringLiteral("الحد الأقصى للمستفيدين النشطين"), limit);
         form->addRow(QStringLiteral("نسبة فائدة التقسيط الافتراضية"), interestRate);
+
+        form->addRow(new QLabel(QStringLiteral("بيانات الوكالة التي تظهر في الوصولات والتقارير"), &dialog));
+        auto* agencyName = new QLineEdit(settingValue(QStringLiteral("agency_name")), &dialog);
+        auto* agencyOwner = new QLineEdit(settingValue(QStringLiteral("agency_owner")), &dialog);
+        auto* agencyRegistration = new QLineEdit(settingValue(QStringLiteral("agency_registration")), &dialog);
+        auto* agencyAddress = new QLineEdit(settingValue(QStringLiteral("agency_address")), &dialog);
+        auto* agencyPhone = new QLineEdit(settingValue(QStringLiteral("agency_phone")), &dialog);
+        auto* agencyEmail = new QLineEdit(settingValue(QStringLiteral("agency_email")), &dialog);
+        agencyName->setPlaceholderText(QStringLiteral("اسم الوكالة"));
+        agencyOwner->setPlaceholderText(QStringLiteral("اسم الشخص الطبيعي أو المعنوي"));
+        agencyRegistration->setPlaceholderText(QStringLiteral("رقم السجل التجاري"));
+        agencyAddress->setPlaceholderText(QStringLiteral("العنوان الكامل"));
+        agencyPhone->setPlaceholderText(QStringLiteral("رقم الهاتف"));
+        agencyEmail->setPlaceholderText(QStringLiteral("البريد الإلكتروني"));
+        form->addRow(QStringLiteral("اسم الوكالة"), agencyName);
+        form->addRow(QStringLiteral("صاحب الوكالة / الشخص المعنوي"), agencyOwner);
+        form->addRow(QStringLiteral("رقم السجل التجاري"), agencyRegistration);
+        form->addRow(QStringLiteral("العنوان"), agencyAddress);
+        form->addRow(QStringLiteral("الهاتف"), agencyPhone);
+        form->addRow(QStringLiteral("البريد الإلكتروني"), agencyEmail);
+
+        auto* logoPreview = new QLabel(&dialog);
+        logoPreview->setMinimumSize(150, 90);
+        logoPreview->setMaximumSize(220, 110);
+        logoPreview->setAlignment(Qt::AlignCenter);
+        logoPreview->setStyleSheet(QStringLiteral("background:#fff;border:1px dashed #b8c8d8;border-radius:8px;padding:6px;"));
+        QByteArray agencyLogo = QByteArray::fromBase64(settingValue(QStringLiteral("agency_logo_png_base64")).toLatin1());
+        const auto updateLogoPreview = [logoPreview, &agencyLogo] {
+            QPixmap preview;
+            if (!agencyLogo.isEmpty() && preview.loadFromData(agencyLogo, "PNG"))
+                logoPreview->setPixmap(preview.scaled(190, 82, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            else {
+                logoPreview->setPixmap(QPixmap());
+                logoPreview->setText(QStringLiteral("لا يوجد شعار"));
+            }
+        };
+        updateLogoPreview();
+        auto* chooseLogo = new QPushButton(QStringLiteral("اختيار شعار..."), &dialog);
+        auto* clearLogo = new QPushButton(QStringLiteral("إزالة الشعار"), &dialog);
+        auto* logoActions = new QHBoxLayout();
+        logoActions->addWidget(chooseLogo);
+        logoActions->addWidget(clearLogo);
+        auto* logoPanel = new QHBoxLayout();
+        logoPanel->addWidget(logoPreview);
+        logoPanel->addLayout(logoActions);
+        form->addRow(QStringLiteral("شعار الوكالة"), logoPanel);
+        connect(chooseLogo, &QPushButton::clicked, &dialog, [&] {
+            const QString path = QFileDialog::getOpenFileName(&dialog, QStringLiteral("اختيار شعار الوكالة"),
+                QDir::homePath(), QStringLiteral("صور (*.png *.jpg *.jpeg *.bmp *.webp);;كل الملفات (*)"));
+            if (path.isEmpty()) return;
+            QImage image;
+            if (!image.load(path)) {
+                QMessageBox::warning(&dialog, QStringLiteral("صورة غير صالحة"), QStringLiteral("تعذر قراءة الصورة المختارة."));
+                return;
+            }
+            image = image.scaled(1200, 700, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+            QBuffer buffer(&agencyLogo);
+            buffer.open(QIODevice::WriteOnly);
+            if (!image.save(&buffer, "PNG")) {
+                agencyLogo.clear();
+                QMessageBox::warning(&dialog, QStringLiteral("تعذر حفظ الشعار"), QStringLiteral("تعذر تحويل الصورة إلى صيغة PNG."));
+                updateLogoPreview();
+                return;
+            }
+            updateLogoPreview();
+        });
+        connect(clearLogo, &QPushButton::clicked, &dialog, [&] {
+            agencyLogo.clear();
+            updateLogoPreview();
+        });
+
         QSettings credentials(QStringLiteral("Taqsit"), QStringLiteral("Security"));
         auto* username = new QLineEdit(credentials.value(QStringLiteral("username")).toString(), &dialog);
         auto* currentPassword = new QLineEdit(&dialog);
@@ -1849,6 +1980,13 @@ private:
             if (credentials.status() != QSettings::NoError)
                 throw std::runtime_error("تعذر حفظ بيانات الدخول.");
             beneficiaries_.setActiveLimit(limit->value());
+            saveSetting(QStringLiteral("agency_name"), agencyName->text().trimmed());
+            saveSetting(QStringLiteral("agency_owner"), agencyOwner->text().trimmed());
+            saveSetting(QStringLiteral("agency_registration"), agencyRegistration->text().trimmed());
+            saveSetting(QStringLiteral("agency_address"), agencyAddress->text().trimmed());
+            saveSetting(QStringLiteral("agency_phone"), agencyPhone->text().trimmed());
+            saveSetting(QStringLiteral("agency_email"), agencyEmail->text().trimmed());
+            saveSetting(QStringLiteral("agency_logo_png_base64"), QString::fromLatin1(agencyLogo.toBase64()));
             const auto basisPoints = static_cast<int>(std::llround(interestRate->value() * 100.0));
             database_.execute("INSERT INTO settings(key,value,updated_at) VALUES('default_interest_rate_basis_points','" + std::to_string(basisPoints) + "',CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP;");
             QMessageBox::information(this, QStringLiteral("تم الحفظ"), QStringLiteral("تم تحديث الإعدادات وبيانات الدخول. لن تتأثر العقود السابقة."));
