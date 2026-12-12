@@ -1844,7 +1844,7 @@ private:
         if (!owner.isEmpty()) ownerLine = QStringLiteral("<div style='color:#52677b;font-size:9pt;margin-top:3px'>صاحب الوكالة: %1</div>").arg(owner);
         QString logoHtml;
         if (!logo.isEmpty())
-            logoHtml = QStringLiteral("<img src='data:image/png;base64,%1' style='max-width:105px;max-height:75px;object-fit:contain'/>").arg(logo);
+            logoHtml = QStringLiteral("<img src='data:image/png;base64,%1' style='display:block;width:105px;height:75px;max-width:105px;max-height:75px;object-fit:contain;margin:0 auto'/>").arg(logo);
         return QStringLiteral(
             "<div class='masthead' style='border-bottom:3px solid #315875;padding:0 0 12px 0;margin-bottom:18px'>"
             "<table style='width:100%;border:0'><tr><td style='width:115px;vertical-align:middle'>%1</td>"
@@ -1890,50 +1890,83 @@ private:
         form->addRow(QStringLiteral("الهاتف"), agencyPhone);
         form->addRow(QStringLiteral("البريد الإلكتروني"), agencyEmail);
 
+        // The logo always occupies a fixed, non-growing preview slot. The same contain-fit
+        // rule is used in print HTML so the logo cannot push or overlap agency text.
         auto* logoPreview = new QLabel(&dialog);
-        logoPreview->setMinimumSize(150, 90);
-        logoPreview->setMaximumSize(220, 110);
+        logoPreview->setFixedSize(280, 160);
         logoPreview->setAlignment(Qt::AlignCenter);
-        logoPreview->setStyleSheet(QStringLiteral("background:#fff;border:1px dashed #b8c8d8;border-radius:8px;padding:6px;"));
+        logoPreview->setWordWrap(true);
+        logoPreview->setStyleSheet(QStringLiteral(
+            "QLabel { background:#fff; border:1px dashed #8fa8bd; border-radius:8px; padding:8px; color:#60758a; }"));
         QByteArray agencyLogo = QByteArray::fromBase64(settingValue(QStringLiteral("agency_logo_png_base64")).toLatin1());
         const auto updateLogoPreview = [logoPreview, &agencyLogo] {
             QPixmap preview;
-            if (!agencyLogo.isEmpty() && preview.loadFromData(agencyLogo, "PNG"))
-                logoPreview->setPixmap(preview.scaled(190, 82, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-            else {
+            if (!agencyLogo.isEmpty() && preview.loadFromData(agencyLogo, "PNG")) {
+                logoPreview->setText(QString());
+                logoPreview->setPixmap(preview.scaled(250, 130, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            } else {
                 logoPreview->setPixmap(QPixmap());
-                logoPreview->setText(QStringLiteral("لا يوجد شعار"));
+                logoPreview->setText(QStringLiteral("مساحة الشعار\n280 × 160"));
             }
         };
         updateLogoPreview();
+        auto* logoGuidance = new QLabel(
+            QStringLiteral("المقاس الموصى به: 600 × 400 بكسل.\n"
+                           "الصيغ المقبولة: PNG أو JPG فقط — الحجم الأقصى: 2 MB.\n"
+                           "سيُعرض الشعار داخل مساحة ثابتة دون تمديد أو تداخل مع النص."));
+        logoGuidance->setWordWrap(true);
+        logoGuidance->setStyleSheet(QStringLiteral("color:#52677b; font-size:9pt; padding:4px;"));
         auto* chooseLogo = new QPushButton(QStringLiteral("اختيار شعار..."), &dialog);
         auto* clearLogo = new QPushButton(QStringLiteral("إزالة الشعار"), &dialog);
         auto* logoActions = new QHBoxLayout();
         logoActions->addWidget(chooseLogo);
         logoActions->addWidget(clearLogo);
-        auto* logoPanel = new QHBoxLayout();
-        logoPanel->addWidget(logoPreview);
+        logoActions->addStretch();
+        auto* logoPanel = new QVBoxLayout();
+        logoPanel->setSpacing(6);
+        logoPanel->addWidget(logoPreview, 0, Qt::AlignRight);
+        logoPanel->addWidget(logoGuidance);
         logoPanel->addLayout(logoActions);
         form->addRow(QStringLiteral("شعار الوكالة"), logoPanel);
         connect(chooseLogo, &QPushButton::clicked, &dialog, [&] {
             const QString path = QFileDialog::getOpenFileName(&dialog, QStringLiteral("اختيار شعار الوكالة"),
-                QDir::homePath(), QStringLiteral("صور (*.png *.jpg *.jpeg *.bmp *.webp);;كل الملفات (*)"));
+                QDir::homePath(), QStringLiteral("صور PNG أو JPG (*.png *.jpg *.jpeg)"));
             if (path.isEmpty()) return;
+            const QString suffix = QFile(path).fileName().section(QLatin1Char('.'), -1).toLower();
+            if (suffix != QStringLiteral("png") && suffix != QStringLiteral("jpg") && suffix != QStringLiteral("jpeg")) {
+                QMessageBox::warning(&dialog, QStringLiteral("صيغة غير مدعومة"),
+                    QStringLiteral("اختر ملفاً بصيغة PNG أو JPG فقط."));
+                return;
+            }
+            QFile source(path);
+            if (!source.open(QIODevice::ReadOnly)) {
+                QMessageBox::warning(&dialog, QStringLiteral("تعذر فتح الملف"), QStringLiteral("لا يمكن قراءة ملف الشعار."));
+                return;
+            }
+            if (source.size() > 2 * 1024 * 1024) {
+                QMessageBox::warning(&dialog, QStringLiteral("حجم الملف كبير"),
+                    QStringLiteral("يجب ألا يتجاوز حجم الشعار 2 MB.\nيفضل استخدام صورة بحجم 600 × 400 بكسل."));
+                return;
+            }
+            source.close();
             QImage image;
             if (!image.load(path)) {
                 QMessageBox::warning(&dialog, QStringLiteral("صورة غير صالحة"), QStringLiteral("تعذر قراءة الصورة المختارة."));
                 return;
             }
-            image = image.scaled(1200, 700, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-            agencyLogo.clear();
-            QBuffer buffer(&agencyLogo);
-            buffer.open(QIODevice::WriteOnly);
-            if (!image.save(&buffer, "PNG")) {
-                agencyLogo.clear();
-                QMessageBox::warning(&dialog, QStringLiteral("تعذر حفظ الشعار"), QStringLiteral("تعذر تحويل الصورة إلى صيغة PNG."));
-                updateLogoPreview();
+            if (image.width() > 4000 || image.height() > 4000) {
+                QMessageBox::warning(&dialog, QStringLiteral("أبعاد الصورة كبيرة"),
+                    QStringLiteral("الحد الأقصى لأبعاد الصورة 4000 × 4000 بكسل."));
                 return;
             }
+            image = image.scaled(1200, 700, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+            QByteArray normalizedLogo;
+            QBuffer buffer(&normalizedLogo);
+            if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG")) {
+                QMessageBox::warning(&dialog, QStringLiteral("تعذر حفظ الشعار"), QStringLiteral("تعذر تحويل الصورة إلى صيغة PNG."));
+                return;
+            }
+            agencyLogo = normalizedLogo;
             updateLogoPreview();
         });
         connect(clearLogo, &QPushButton::clicked, &dialog, [&] {
