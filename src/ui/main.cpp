@@ -13,6 +13,9 @@
 #include <QRadioButton>
 #include <QGroupBox>
 #include <QDateTime>
+#include <QCoreApplication>
+#include <QIcon>
+#include <QStyle>
 #include <QFileDialog>
 #include <QGridLayout>
 #include <QPrinter>
@@ -164,6 +167,7 @@ public:
     explicit MainWindow(taqsit::Database& database)
         : database_(database), beneficiaries_(database), contracts_(database) {
         setWindowTitle(QStringLiteral("تقسيط — إدارة المبيعات بالتقسيط والتحصيل"));
+        setWindowIcon(QIcon(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("assets/taqsit.ico"))));
         resize(1280, 820);
         setMinimumSize(980, 640);
         setLayoutDirection(Qt::RightToLeft);
@@ -259,26 +263,50 @@ public:
         auto* reportsAction = reportsMenu->addAction(QStringLiteral("التقارير والطباعة"));
         auto* settingsAction = settingsMenu->addAction(QStringLiteral("الإعدادات"));
         auto* aboutAction = aboutMenu->addAction(QStringLiteral("حول البرنامج"));
+        addContractAction->setIcon(style()->standardIcon(QStyle::SP_FileIcon));
+        backupAction->setIcon(style()->standardIcon(QStyle::SP_DialogSaveButton));
+        addBeneficiaryAction->setIcon(style()->standardIcon(QStyle::SP_FileDialogNewFolder));
+        archiveBeneficiaryAction->setIcon(style()->standardIcon(QStyle::SP_TrashIcon));
+        postPaymentAction->setIcon(style()->standardIcon(QStyle::SP_DialogApplyButton));
+        extraPaymentAction->setIcon(style()->standardIcon(QStyle::SP_DialogYesButton));
+        paymentHistoryAction->setIcon(style()->standardIcon(QStyle::SP_FileDialogDetailedView));
+        reportsAction->setIcon(style()->standardIcon(QStyle::SP_FileDialogContentsView));
+        settingsAction->setIcon(style()->standardIcon(QStyle::SP_ComputerIcon));
+        aboutAction->setIcon(style()->standardIcon(QStyle::SP_MessageBoxInformation));
         root->addWidget(menuBar);
 
+        auto* beneficiaryHeader = new QHBoxLayout();
         auto* beneficiaryTitle = new QLabel(QStringLiteral("01  |  المستفيدون"));
         beneficiaryTitle->setStyleSheet(QStringLiteral("font-size: 13pt; font-weight: 800; color: #315875; padding-top: 5px;"));
-        root->addWidget(beneficiaryTitle);
+        auto* editBeneficiaryButton = new QPushButton(QStringLiteral("تعديل المستفيد"));
+        editBeneficiaryButton->setIcon(style()->standardIcon(QStyle::SP_FileDialogDetailedView));
+        beneficiaryHeader->addWidget(beneficiaryTitle);
+        beneficiaryHeader->addStretch();
+        beneficiaryHeader->addWidget(editBeneficiaryButton);
+        root->addLayout(beneficiaryHeader);
         beneficiariesTable_ = makeTable(
             {QStringLiteral("الرقم"), QStringLiteral("الاسم"), QStringLiteral("الهاتف"),
              QStringLiteral("العنوان"), QStringLiteral("الحالة")});
         beneficiariesTable_->setMaximumHeight(245);
         root->addWidget(beneficiariesTable_);
+        connect(editBeneficiaryButton, &QPushButton::clicked, this, [this] { editBeneficiary(); });
 
+        auto* contractHeader = new QHBoxLayout();
         auto* contractTitle = new QLabel(QStringLiteral("02  |  عقود المستفيد المحدد"));
         contractTitle->setStyleSheet(QStringLiteral("font-size: 13pt; font-weight: 800; color: #315875; padding-top: 5px;"));
-        root->addWidget(contractTitle);
+        auto* editContractButton = new QPushButton(QStringLiteral("تعديل العقد"));
+        editContractButton->setIcon(style()->standardIcon(QStyle::SP_FileDialogDetailedView));
+        contractHeader->addWidget(contractTitle);
+        contractHeader->addStretch();
+        contractHeader->addWidget(editContractButton);
+        root->addLayout(contractHeader);
         contractsTable_ = makeTable(
             {QStringLiteral("رقم العقد"), QStringLiteral("السلعة / الخدمة"),
              QStringLiteral("السعر"), QStringLiteral("التسبيق"),
              QStringLiteral("الممول"), QStringLiteral("عدد الأقساط"), QStringLiteral("الحالة")});
         contractsTable_->setMaximumHeight(210);
         root->addWidget(contractsTable_);
+        connect(editContractButton, &QPushButton::clicked, this, [this] { editContract(); });
 
         auto* installmentsTitle = new QLabel(QStringLiteral("03  |  جدول أقساط العقد المحدد"));
         installmentsTitle->setStyleSheet(QStringLiteral("font-size: 13pt; font-weight: 800; color: #315875; padding-top: 5px;"));
@@ -457,6 +485,43 @@ private:
         } catch (const std::exception& error) { showError(QStringLiteral("تعذر الحفظ"), error); }
     }
 
+    void editBeneficiary() {
+        const auto id = selectedId(beneficiariesTable_);
+        const int row = beneficiariesTable_->currentRow();
+        if (id <= 0 || row < 0) {
+            QMessageBox::information(this, QStringLiteral("اختر مستفيداً"), QStringLiteral("حدد المستفيد الذي تريد تصحيح بياناته."));
+            return;
+        }
+        QDialog dialog(this);
+        dialog.setWindowTitle(QStringLiteral("تصحيح بيانات المستفيد"));
+        dialog.setLayoutDirection(Qt::RightToLeft);
+        auto* form = new QFormLayout(&dialog);
+        auto* name = new QLineEdit(beneficiariesTable_->item(row, 1)->text(), &dialog);
+        auto* phone = new QLineEdit(beneficiariesTable_->item(row, 2)->text(), &dialog);
+        auto* address = new QLineEdit(beneficiariesTable_->item(row, 3)->text(), &dialog);
+        form->addRow(QStringLiteral("الاسم الكامل *"), name);
+        form->addRow(QStringLiteral("رقم الهاتف"), phone);
+        form->addRow(QStringLiteral("العنوان"), address);
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+        form->addRow(buttons);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        if (dialog.exec() != QDialog::Accepted) return;
+        try {
+            beneficiaries_.update(id, name->text().trimmed().toStdString(),
+                phone->text().trimmed().toStdString(), address->text().trimmed().toStdString());
+            refreshBeneficiaries();
+            for (int i = 0; i < beneficiariesTable_->rowCount(); ++i) {
+                if (beneficiariesTable_->item(i, 0)->text() == beneficiariesTable_->item(row, 0)->text()) {
+                    beneficiariesTable_->selectRow(i);
+                    break;
+                }
+            }
+            refreshDashboard();
+            QMessageBox::information(this, QStringLiteral("تم التصحيح"), QStringLiteral("تم تحديث بيانات المستفيد مع حفظ أثر التعديل في سجل التدقيق."));
+        } catch (const std::exception& error) { showError(QStringLiteral("تعذر تعديل المستفيد"), error); }
+    }
+
     void archiveBeneficiary() {
         const auto id = selectedId(beneficiariesTable_);
         if (id <= 0) return;
@@ -584,6 +649,181 @@ private:
             QMessageBox::information(this, QStringLiteral("تم إنشاء العقد"),
                 QStringLiteral("رقم العقد: ") + QString::fromStdString(record.contractNumber));
         } catch (const std::exception& error) { showError(QStringLiteral("تعذر إنشاء العقد"), error); }
+    }
+
+    void editContract() {
+        const auto contractId = selectedId(contractsTable_);
+        const auto beneficiaryId = selectedId(beneficiariesTable_);
+        if (contractId <= 0 || beneficiaryId <= 0) {
+            QMessageBox::information(this, QStringLiteral("اختر عقداً"), QStringLiteral("حدد العقد الذي تريد تصحيح بياناته."));
+            return;
+        }
+
+        sqlite3_stmt* contractQuery = nullptr;
+        if (sqlite3_prepare_v2(database_.handle(),
+            "SELECT down_payment_dzd,installment_count,first_due_date FROM contracts WHERE id=?",
+            -1, &contractQuery, nullptr) != SQLITE_OK)
+            throw std::runtime_error(sqlite3_errmsg(database_.handle()));
+        sqlite3_bind_int64(contractQuery, 1, contractId);
+        if (sqlite3_step(contractQuery) != SQLITE_ROW) {
+            sqlite3_finalize(contractQuery);
+            QMessageBox::warning(this, QStringLiteral("تعذر التعديل"), QStringLiteral("لم يتم العثور على العقد."));
+            return;
+        }
+        const auto oldDown = sqlite3_column_int64(contractQuery, 0);
+        const auto oldCount = sqlite3_column_int(contractQuery, 1);
+        const auto dueText = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(contractQuery, 2)));
+        sqlite3_finalize(contractQuery);
+
+        const auto movementCount = database_.scalarInt(
+            "SELECT (SELECT COUNT(*) FROM payments WHERE contract_id=" + std::to_string(contractId) + ")"
+            " + (SELECT COUNT(*) FROM additional_payments WHERE contract_id=" + std::to_string(contractId) + ")"
+            " + (SELECT COUNT(*) FROM shortfall_events e JOIN installments i ON i.id=e.source_installment_id WHERE i.contract_id=" + std::to_string(contractId) + ")"
+            " + (SELECT COUNT(*) FROM installment_adjustments a JOIN installments i ON i.id=a.installment_id WHERE i.contract_id=" + std::to_string(contractId) + ")"
+            " + (SELECT COUNT(*) FROM installments WHERE contract_id=" + std::to_string(contractId) + " AND paid_amount_dzd>0);");
+
+        QDialog dialog(this);
+        dialog.setWindowTitle(QStringLiteral("تصحيح بيانات العقد"));
+        dialog.setMinimumWidth(820);
+        dialog.setLayoutDirection(Qt::RightToLeft);
+        auto* layout = new QVBoxLayout(&dialog);
+        auto* hint = new QLabel(movementCount > 0
+            ? QStringLiteral("هذا العقد مرتبط بحركات مالية. يمكنك تصحيح أسماء السلع والخدمات فقط؛ المبالغ وجدول الأقساط محمية للحفاظ على السجل المحاسبي.")
+            : QStringLiteral("يمكنك تصحيح عناصر العقد وأسعاره والتسبيق وعدد الأقساط وتاريخ أول استحقاق. سيُعاد إنشاء جدول الأقساط لأن العقد لا يحتوي على حركات مالية."), &dialog);
+        hint->setWordWrap(true);
+        hint->setStyleSheet(QStringLiteral("color:#315875;background:#eaf2f8;border:1px solid #d7e4ef;border-radius:8px;padding:10px;"));
+        layout->addWidget(hint);
+        auto* items = new QTableWidget(0, 4, &dialog);
+        items->setHorizontalHeaderLabels({QStringLiteral("السلعة / الخدمة"), QStringLiteral("السعر الأصلي (دج)"), QStringLiteral("الفائدة %"), QStringLiteral("سعر البيع (دج)")});
+        items->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+        items->setLayoutDirection(Qt::RightToLeft);
+        layout->addWidget(items);
+        auto* itemActions = new QHBoxLayout();
+        auto* addItem = new QPushButton(QStringLiteral("إضافة عنصر"), &dialog);
+        auto* removeItem = new QPushButton(QStringLiteral("حذف العنصر المحدد"), &dialog);
+        addItem->setIcon(style()->standardIcon(QStyle::SP_FileDialogNewFolder));
+        removeItem->setIcon(style()->standardIcon(QStyle::SP_TrashIcon));
+        itemActions->addWidget(addItem);
+        itemActions->addWidget(removeItem);
+        layout->addLayout(itemActions);
+        auto* totalLabel = new QLabel(&dialog);
+        layout->addWidget(totalLabel);
+        auto* form = new QFormLayout();
+        auto* down = new QLineEdit(QString::number(static_cast<qlonglong>(oldDown)), &dialog);
+        auto* count = new QSpinBox(&dialog);
+        count->setRange(1, 600);
+        count->setValue(oldCount);
+        auto* firstDue = new QDateEdit(QDate::fromString(dueText, Qt::ISODate), &dialog);
+        firstDue->setCalendarPopup(true);
+        firstDue->setDisplayFormat(QStringLiteral("yyyy-MM-dd"));
+        form->addRow(QStringLiteral("التسبيق (دج)"), down);
+        form->addRow(QStringLiteral("عدد الأقساط الشهرية"), count);
+        form->addRow(QStringLiteral("تاريخ أول استحقاق"), firstDue);
+        layout->addLayout(form);
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+        layout->addWidget(buttons);
+
+        sqlite3_stmt* itemQuery = nullptr;
+        if (sqlite3_prepare_v2(database_.handle(),
+            "SELECT description,original_price_dzd,interest_rate_basis_points FROM contract_items WHERE contract_id=? ORDER BY line_number",
+            -1, &itemQuery, nullptr) != SQLITE_OK)
+            throw std::runtime_error(sqlite3_errmsg(database_.handle()));
+        sqlite3_bind_int64(itemQuery, 1, contractId);
+        while (sqlite3_step(itemQuery) == SQLITE_ROW) {
+            const int row = items->rowCount();
+            items->insertRow(row);
+            const auto description = QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(itemQuery, 0)));
+            const auto price = sqlite3_column_int64(itemQuery, 1);
+            const auto rate = sqlite3_column_int64(itemQuery, 2);
+            items->setItem(row, 0, new QTableWidgetItem(description));
+            items->setItem(row, 1, new QTableWidgetItem(QString::number(static_cast<qlonglong>(price))));
+            items->setItem(row, 2, new QTableWidgetItem(QString::number(rate / 100.0, 'f', 2)));
+            items->setItem(row, 3, new QTableWidgetItem());
+            items->item(row, 3)->setFlags(items->item(row, 3)->flags() & ~Qt::ItemIsEditable);
+            if (movementCount > 0) {
+                items->item(row, 1)->setFlags(items->item(row, 1)->flags() & ~Qt::ItemIsEditable);
+                items->item(row, 2)->setFlags(items->item(row, 2)->flags() & ~Qt::ItemIsEditable);
+            }
+        }
+        sqlite3_finalize(itemQuery);
+
+        const auto recalculate = [items, totalLabel] {
+            std::int64_t total = 0;
+            for (int row = 0; row < items->rowCount(); ++row) {
+                bool priceOk = false, rateOk = false;
+                const auto price = items->item(row, 1)->text().toLongLong(&priceOk);
+                const auto rate = items->item(row, 2)->text().toDouble(&rateOk);
+                if (!priceOk || !rateOk || price < 0 || rate < 0 || rate > 1000) {
+                    items->item(row, 3)->setText(QStringLiteral("—"));
+                    continue;
+                }
+                const auto basisPoints = static_cast<std::int32_t>(std::llround(rate * 100.0));
+                try {
+                    const auto sale = taqsit::calculateInstallmentSalePrice(taqsit::Money(price), basisPoints).dinars();
+                    items->item(row, 3)->setText(QString::number(sale));
+                    if (sale > 0 && total <= INT64_MAX - sale) total += sale;
+                } catch (...) { items->item(row, 3)->setText(QStringLiteral("—")); }
+            }
+            totalLabel->setText(QStringLiteral("إجمالي العقد: ") + moneyText(taqsit::Money(total)));
+        };
+        const auto addRow = [items] {
+            const int row = items->rowCount();
+            items->insertRow(row);
+            items->setItem(row, 0, new QTableWidgetItem());
+            items->setItem(row, 1, new QTableWidgetItem(QStringLiteral("0")));
+            items->setItem(row, 2, new QTableWidgetItem(QStringLiteral("0.00")));
+            items->setItem(row, 3, new QTableWidgetItem(QStringLiteral("0")));
+            items->item(row, 3)->setFlags(items->item(row, 3)->flags() & ~Qt::ItemIsEditable);
+        };
+        connect(addItem, &QPushButton::clicked, &dialog, [addRow, recalculate, movementCount] {
+            if (movementCount > 0) return;
+            addRow(); recalculate();
+        });
+        connect(removeItem, &QPushButton::clicked, &dialog, [items, recalculate, movementCount] {
+            if (movementCount > 0) return;
+            if (items->currentRow() >= 0) items->removeRow(items->currentRow());
+            recalculate();
+        });
+        connect(items, &QTableWidget::itemChanged, &dialog, [recalculate](QTableWidgetItem*) { recalculate(); });
+        if (movementCount > 0) {
+            addItem->setEnabled(false);
+            removeItem->setEnabled(false);
+            down->setEnabled(false);
+            count->setEnabled(false);
+            firstDue->setEnabled(false);
+        }
+        recalculate();
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        if (dialog.exec() != QDialog::Accepted) return;
+
+        try {
+            std::vector<taqsit::ContractItemInput> lines;
+            for (int row = 0; row < items->rowCount(); ++row) {
+                const auto description = items->item(row, 0)->text().trimmed();
+                bool priceOk = false, rateOk = false;
+                const auto price = items->item(row, 1)->text().toLongLong(&priceOk);
+                const auto rate = items->item(row, 2)->text().toDouble(&rateOk);
+                if (description.isEmpty() || !priceOk || price <= 0 || !rateOk || rate < 0 || rate > 1000)
+                    throw std::invalid_argument("يرجى إدخال اسم وسعر صحيح ونسبة فائدة من 0 إلى 1000 لكل عنصر.");
+                lines.push_back({description.toStdString(), taqsit::Money(price),
+                    static_cast<std::int32_t>(std::llround(rate * 100.0))});
+            }
+            if (lines.empty()) throw std::invalid_argument("يجب أن يحتوي العقد على عنصر واحد على الأقل.");
+            const auto date = firstDue->date();
+            contracts_.update(contractId, taqsit::NewContract{beneficiaryId, "", taqsit::Money(0),
+                taqsit::Money(readAmount(down, QStringLiteral("التسبيق"))), count->value(),
+                taqsit::Date{date.year(), date.month(), date.day()}, lines});
+            refreshContracts();
+            for (int i = 0; i < contractsTable_->rowCount(); ++i) {
+                if (contractsTable_->item(i, 0)->data(Qt::UserRole).toLongLong() == contractId) {
+                    contractsTable_->selectRow(i);
+                    break;
+                }
+            }
+            refreshDashboard();
+            QMessageBox::information(this, QStringLiteral("تم التصحيح"), QStringLiteral("تم تحديث العقد وحفظ أثر التعديل في سجل التدقيق."));
+        } catch (const std::exception& error) { showError(QStringLiteral("تعذر تعديل العقد"), error); }
     }
 
     void refreshObligations(taqsit::ObligationKind kind) {
@@ -983,16 +1223,21 @@ private:
             QStringLiteral("المستفيد"), QStringLiteral("العقد"), QStringLiteral("المبلغ"), QStringLiteral("الحالة")});
         table->setEditTriggers(QAbstractItemView::NoEditTriggers);
         table->setSelectionBehavior(QAbstractItemView::SelectRows);
-        table->setSelectionMode(QAbstractItemView::SingleSelection);
+        table->setSelectionMode(QAbstractItemView::ExtendedSelection);
         table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
         table->verticalHeader()->setVisible(false);
         table->setMinimumHeight(320);
         root->addWidget(table, 1);
         auto* actions = new QHBoxLayout;
-        auto* print = new QPushButton(QStringLiteral("طباعة التقرير"), &dialog);
+        auto* print = new QPushButton(QStringLiteral("طباعة التقرير كاملاً"), &dialog);
+        auto* printSelected = new QPushButton(QStringLiteral("طباعة الصفوف المحددة"), &dialog);
         auto* pdf = new QPushButton(QStringLiteral("تصدير التقرير PDF"), &dialog);
         auto* close = new QPushButton(QStringLiteral("إغلاق"), &dialog);
-        actions->addWidget(print); actions->addWidget(pdf); actions->addStretch(); actions->addWidget(close);
+        print->setIcon(style()->standardIcon(QStyle::SP_DialogPrintButton));
+        printSelected->setIcon(style()->standardIcon(QStyle::SP_DialogPrintButton));
+        pdf->setIcon(style()->standardIcon(QStyle::SP_DialogSaveButton));
+        printSelected->setEnabled(false);
+        actions->addWidget(print); actions->addWidget(printSelected); actions->addWidget(pdf); actions->addStretch(); actions->addWidget(close);
         root->addLayout(actions);
 
         QString reportHtml;
@@ -1117,9 +1362,38 @@ private:
                 }
             }
         });
+        connect(table, &QTableWidget::itemSelectionChanged, &dialog, [table, printSelected] {
+            printSelected->setEnabled(!table->selectionModel()->selectedRows().isEmpty());
+        });
         connect(print, &QPushButton::clicked, &dialog, [&] {
             if (reportHtml.isEmpty()) load();
             if (!reportHtml.isEmpty()) printHtml(QStringLiteral("طباعة تقرير التحصيل"), reportHtml);
+        });
+        connect(printSelected, &QPushButton::clicked, &dialog, [&] {
+            if (reportHtml.isEmpty()) load();
+            if (reportHtml.isEmpty()) return;
+            auto selected = table->selectionModel()->selectedRows();
+            if (selected.isEmpty()) return;
+            std::sort(selected.begin(), selected.end(), [](const QModelIndex& a, const QModelIndex& b) { return a.row() < b.row(); });
+            QString selectedRowsHtml;
+            for (const auto& index : selected) {
+                const int row = index.row();
+                selectedRowsHtml += QStringLiteral("<tr>");
+                for (int col = 0; col < table->columnCount(); ++col) {
+                    const auto* cell = table->item(row, col);
+                    selectedRowsHtml += QStringLiteral("<td>%1</td>").arg(cell ? cell->text().toHtmlEscaped() : QString());
+                }
+                selectedRowsHtml += QStringLiteral("</tr>");
+            }
+            QString selectedHtml = reportHtml;
+            const int bodyStart = selectedHtml.indexOf(QStringLiteral("<tbody>"));
+            const int bodyEnd = selectedHtml.indexOf(QStringLiteral("</tbody>"), bodyStart);
+            if (bodyStart >= 0 && bodyEnd > bodyStart)
+                selectedHtml.replace(bodyStart, bodyEnd + 8 - bodyStart, QStringLiteral("<tbody>") + selectedRowsHtml + QStringLiteral("</tbody>"));
+            selectedHtml.replace(QStringLiteral("<table class='data'>"),
+                QStringLiteral("<div class='meta'>عدد الحركات التي اخترتها بالماوس للطباعة: %1</div><table class='data'>").arg(selected.size()));
+            selectedHtml.replace(QStringLiteral("تقرير حركة التحصيل"), QStringLiteral("تقرير حركة التحصيل — المحدد"));
+            printHtml(QStringLiteral("طباعة الصفوف المحددة"), selectedHtml);
         });
         connect(pdf, &QPushButton::clicked, &dialog, [&] {
             if (reportHtml.isEmpty()) load();
@@ -1339,6 +1613,7 @@ int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("Taqsit"));
     QApplication::setOrganizationName(QStringLiteral("Taqsit"));
+    QApplication::setWindowIcon(QIcon(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("assets/taqsit.ico"))));
     const QString dataDir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     if (!QDir().mkpath(dataDir)) {
         QMessageBox::critical(nullptr, QStringLiteral("خطأ"), QStringLiteral("تعذر إنشاء مجلد بيانات التطبيق."));
