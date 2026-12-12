@@ -179,7 +179,8 @@ ApplicationWindow {
         modal: true
         title: "مستفيد جديد"
         standardButtons: Dialog.Save | Dialog.Cancel
-        anchors.centerIn: parent
+        x: (window.width - width) / 2
+        y: (window.height - height) / 2
         width: Math.min(window.width - 32, 380)
         onAccepted: {
             const result = backend.createBeneficiary(nameField.text, phoneField.text, addressField.text)
