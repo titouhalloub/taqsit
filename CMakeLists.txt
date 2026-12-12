@@ -29,12 +29,14 @@ endif()
 
 option(TAQSIT_BUILD_DESKTOP_UI "Build the Qt Widgets desktop application when Qt 5.15 is available" ON)
 if(TAQSIT_BUILD_DESKTOP_UI)
+    if(WIN32)
+        enable_language(RC)
+    endif()
     find_package(Qt5 5.15 COMPONENTS Widgets PrintSupport QUIET)
     if(Qt5Widgets_FOUND AND Qt5PrintSupport_FOUND)
         add_executable(taqsit_desktop src/ui/main.cpp)
         target_link_libraries(taqsit_desktop PRIVATE taqsit_domain Qt5::Widgets Qt5::PrintSupport)
         if(WIN32)
-            enable_language(RC)
             target_sources(taqsit_desktop PRIVATE assets/taqsit.rc)
             add_custom_command(TARGET taqsit_desktop POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:taqsit_desktop>/assets"
