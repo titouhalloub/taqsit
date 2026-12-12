@@ -3,7 +3,7 @@ name: Android APK
 on:
   workflow_dispatch:
   pull_request:
-    branches: [develop]
+    branches: [develop, "feat/android-mobile-app"]
     paths:
       - "src/**"
       - "mobile/**"
