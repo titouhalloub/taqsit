@@ -1847,7 +1847,7 @@ private:
             logoHtml = QStringLiteral("<img src='data:image/png;base64,%1' style='max-width:105px;max-height:75px;object-fit:contain'/>").arg(logo);
         return QStringLiteral(
             "<div class='masthead' style='border-bottom:3px solid #315875;padding:0 0 12px 0;margin-bottom:18px'>"
-            "<table style='width:100%%;border:0'><tr><td style='width:115px;vertical-align:middle'>%1</td>"
+            "<table style='width:100%;border:0'><tr><td style='width:115px;vertical-align:middle'>%1</td>"
             "<td style='vertical-align:middle'><div style='font-size:18pt;font-weight:bold;color:#173b59'>%2</div>%3"
             "<div style='font-size:8.5pt;color:#718096;margin-top:6px'>%4</div></td></tr></table></div>")
             .arg(logoHtml, name.isEmpty() ? QStringLiteral("تقسيط") : name, ownerLine, contact);
@@ -1925,6 +1925,7 @@ private:
                 return;
             }
             image = image.scaled(1200, 700, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+            agencyLogo.clear();
             QBuffer buffer(&agencyLogo);
             buffer.open(QIODevice::WriteOnly);
             if (!image.save(&buffer, "PNG")) {
