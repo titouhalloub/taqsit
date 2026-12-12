@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.21)
+cmake_minimum_required(VERSION 3.22.1)
 project(taqsit LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -14,14 +14,20 @@ if(ANDROID)
     FetchContent_Declare(
         taqsit_sqlite_source
         URL https://www.sqlite.org/2025/sqlite-amalgamation-3500400.zip
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     )
     FetchContent_GetProperties(taqsit_sqlite_source)
     if(NOT taqsit_sqlite_source_POPULATED)
         FetchContent_Populate(taqsit_sqlite_source)
     endif()
-    add_library(taqsit_sqlite STATIC ${taqsit_sqlite_source_SOURCE_DIR}/sqlite3.c)
-    target_include_directories(taqsit_sqlite PUBLIC ${taqsit_sqlite_source_SOURCE_DIR})
+    file(GLOB TAQSIT_SQLITE_CANDIDATES
+        "${taqsit_sqlite_source_SOURCE_DIR}/sqlite-amalgamation-*/sqlite3.c")
+    if(NOT TAQSIT_SQLITE_CANDIDATES)
+        message(FATAL_ERROR "Could not locate sqlite3.c in the pinned SQLite amalgamation archive.")
+    endif()
+    list(GET TAQSIT_SQLITE_CANDIDATES 0 TAQSIT_SQLITE_SOURCE)
+    get_filename_component(TAQSIT_SQLITE_INCLUDE_DIR "${TAQSIT_SQLITE_SOURCE}" DIRECTORY)
+    add_library(taqsit_sqlite STATIC ${TAQSIT_SQLITE_SOURCE})
+    target_include_directories(taqsit_sqlite PUBLIC ${TAQSIT_SQLITE_INCLUDE_DIR})
     target_compile_definitions(taqsit_sqlite PRIVATE SQLITE_THREADSAFE=1)
     set(TAQSIT_SQLITE_TARGET taqsit_sqlite)
 else()
@@ -82,5 +88,4 @@ if(TAQSIT_BUILD_ANDROID_UI)
         Qt6::QuickControls2
     )
     set_property(TARGET taqsit_android PROPERTY QT_ANDROID_PACKAGE_NAME "dz.taqsit.mobile")
-    set_property(TARGET taqsit_android PROPERTY QT_ANDROID_APP_NAME "Taqsit")
 endif()
