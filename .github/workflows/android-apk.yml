@@ -10,7 +10,7 @@ on:
       - "CMakeLists.txt"
       - ".github/workflows/android-apk.yml"
   push:
-    branches: [develop]
+    branches: [develop, "feat/android-mobile-app"]
     paths:
       - "src/**"
       - "mobile/**"
