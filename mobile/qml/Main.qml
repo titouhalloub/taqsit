@@ -38,7 +38,6 @@ ApplicationWindow {
 
     StackLayout {
         anchors.fill: parent
-        anchors.bottomMargin: nav.height
         currentIndex: window.activePage === "beneficiaries" ? 1 : 0
 
         Flickable {
