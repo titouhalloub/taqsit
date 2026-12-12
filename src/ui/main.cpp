@@ -512,7 +512,7 @@ private:
                 phone->text().trimmed().toStdString(), address->text().trimmed().toStdString());
             refreshBeneficiaries();
             for (int i = 0; i < beneficiariesTable_->rowCount(); ++i) {
-                if (beneficiariesTable_->item(i, 0)->text() == beneficiariesTable_->item(row, 0)->text()) {
+                if (beneficiariesTable_->item(i, 0)->data(Qt::UserRole).toLongLong() == id) {
                     beneficiariesTable_->selectRow(i);
                     break;
                 }
@@ -748,6 +748,7 @@ private:
         sqlite3_finalize(itemQuery);
 
         const auto recalculate = [items, totalLabel] {
+            const QSignalBlocker blocker(items);
             std::int64_t total = 0;
             for (int row = 0; row < items->rowCount(); ++row) {
                 bool priceOk = false, rateOk = false;
@@ -1233,7 +1234,7 @@ private:
         auto* printSelected = new QPushButton(QStringLiteral("طباعة الصفوف المحددة"), &dialog);
         auto* pdf = new QPushButton(QStringLiteral("تصدير التقرير PDF"), &dialog);
         auto* close = new QPushButton(QStringLiteral("إغلاق"), &dialog);
-        print->setIcon(style()->standardIcon(QStyle::SP_DialogPrintButton));
+        print->setIcon(style()->standardIcon(QStyle::SP_DialogApplyButton));
         printSelected->setIcon(style()->standardIcon(QStyle::SP_DialogPrintButton));
         pdf->setIcon(style()->standardIcon(QStyle::SP_DialogSaveButton));
         printSelected->setEnabled(false);
