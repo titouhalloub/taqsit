@@ -19,8 +19,8 @@ if(ANDROID)
     if(NOT taqsit_sqlite_source_POPULATED)
         FetchContent_Populate(taqsit_sqlite_source)
     endif()
-    file(GLOB TAQSIT_SQLITE_CANDIDATES
-        "${taqsit_sqlite_source_SOURCE_DIR}/sqlite-amalgamation-*/sqlite3.c")
+    file(GLOB_RECURSE TAQSIT_SQLITE_CANDIDATES
+        "${taqsit_sqlite_source_SOURCE_DIR}/sqlite3.c")
     if(NOT TAQSIT_SQLITE_CANDIDATES)
         message(FATAL_ERROR "Could not locate sqlite3.c in the pinned SQLite amalgamation archive.")
     endif()
