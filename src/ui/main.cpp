@@ -1235,7 +1235,7 @@ private:
         auto* pdf = new QPushButton(QStringLiteral("تصدير التقرير PDF"), &dialog);
         auto* close = new QPushButton(QStringLiteral("إغلاق"), &dialog);
         print->setIcon(style()->standardIcon(QStyle::SP_DialogApplyButton));
-        printSelected->setIcon(style()->standardIcon(QStyle::SP_DialogPrintButton));
+        printSelected->setIcon(style()->standardIcon(QStyle::SP_DialogApplyButton));
         pdf->setIcon(style()->standardIcon(QStyle::SP_DialogSaveButton));
         printSelected->setEnabled(false);
         actions->addWidget(print); actions->addWidget(printSelected); actions->addWidget(pdf); actions->addStretch(); actions->addWidget(close);
