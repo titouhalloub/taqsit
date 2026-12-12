@@ -409,11 +409,15 @@ public:
             if (item->layout()) {
                 reparentLayoutWidgets(reparentLayoutWidgets, item->layout(), page);
                 destination->addLayout(item->layout());
+                // A nested QLayout is itself the QLayoutItem; do not delete it
+                // after transferring ownership to the destination layout.
             } else if (item->widget()) {
                 item->widget()->setParent(page);
                 destination->addWidget(item->widget());
+                delete item;
+            } else {
+                delete item;
             }
-            delete item;
         };
         moveRootItem(topLayout, topPanel); // brand row
         moveRootItem(topLayout, topPanel); // dashboard summary
