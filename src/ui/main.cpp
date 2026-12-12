@@ -1834,7 +1834,29 @@ private:
         const QString address = field(QStringLiteral("address"));
         const QString phone = field(QStringLiteral("phone"));
         const QString email = field(QStringLiteral("email"));
-        const QString logo = settingValue(QStringLiteral("agency_logo_png_base64"));
+        const QString storedLogo = settingValue(QStringLiteral("agency_logo_png_base64"));
+        QString logo;
+        if (!storedLogo.isEmpty()) {
+            const QByteArray rawLogo = QByteArray::fromBase64(storedLogo.toLatin1());
+            QImage sourceLogo;
+            if (sourceLogo.loadFromData(rawLogo)) {
+                // QTextDocument's HTML renderer does not consistently honor CSS max-width/
+                // max-height. Normalize the actual embedded bitmap to the exact print slot.
+                QImage printLogo(105, 75, QImage::Format_ARGB32);
+                printLogo.fill(Qt::transparent);
+                const QImage fitted = sourceLogo.scaled(
+                    printLogo.size(), Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                QPainter painter(&printLogo);
+                painter.setRenderHint(QPainter::SmoothPixmapTransform);
+                painter.drawImage((printLogo.width() - fitted.width()) / 2,
+                                  (printLogo.height() - fitted.height()) / 2, fitted);
+                painter.end();
+                QByteArray normalized;
+                QBuffer buffer(&normalized);
+                if (buffer.open(QIODevice::WriteOnly) && printLogo.save(&buffer, "PNG"))
+                    logo = QString::fromLatin1(normalized.toBase64());
+            }
+        }
         QString contact;
         if (!registration.isEmpty()) contact += QStringLiteral("<span>السجل التجاري: %1</span> &nbsp; ").arg(registration);
         if (!address.isEmpty()) contact += QStringLiteral("<span>%1</span> &nbsp; ").arg(address);
@@ -1844,11 +1866,11 @@ private:
         if (!owner.isEmpty()) ownerLine = QStringLiteral("<div style='color:#52677b;font-size:9pt;margin-top:3px'>صاحب الوكالة: %1</div>").arg(owner);
         QString logoHtml;
         if (!logo.isEmpty())
-            logoHtml = QStringLiteral("<img src='data:image/png;base64,%1' style='display:block;width:105px;height:75px;max-width:105px;max-height:75px;object-fit:contain;margin:0 auto'/>").arg(logo);
+            logoHtml = QStringLiteral("<img src='data:image/png;base64,%1' width='105' height='75'/>").arg(logo);
         return QStringLiteral(
             "<div class='masthead' style='border-bottom:3px solid #315875;padding:0 0 12px 0;margin-bottom:18px'>"
-            "<table style='width:100%;border:0'><tr><td style='width:115px;vertical-align:middle'>%1</td>"
-            "<td style='vertical-align:middle'><div style='font-size:18pt;font-weight:bold;color:#173b59'>%2</div>%3"
+            "<table width='100%' border='0'><tr><td width='120' height='80' valign='middle'>%1</td>"
+            "<td valign='middle'><div style='font-size:18pt;font-weight:bold;color:#173b59'>%2</div>%3"
             "<div style='font-size:8.5pt;color:#718096;margin-top:6px'>%4</div></td></tr></table></div>")
             .arg(logoHtml, name.isEmpty() ? QStringLiteral("تقسيط") : name, ownerLine, contact);
     }
