@@ -16,6 +16,9 @@ MobileBackend::MobileBackend(QObject* parent) : QObject(parent) {
         throw std::runtime_error("تعذر إنشاء مجلد بيانات التطبيق");
     const QString databasePath = QDir(dataDirectory).filePath("taqsit.sqlite");
     database_ = std::make_unique<Database>(databasePath.toStdString());
+    // The desktop entry point runs migrations before any query. Android must do
+    // the same or the first dashboard query will hit a database with no tables.
+    database_->migrate();
 }
 
 int MobileBackend::activeBeneficiaryCount() const {
