@@ -133,6 +133,7 @@ jobs:
           Copy-Item docs/accounting-rules.md (Join-Path $dist "accounting-rules.md")
           New-Item -ItemType Directory -Force -Path (Join-Path $dist "assets") | Out-Null
           Copy-Item assets/taqsit-logo.svg (Join-Path $dist "assets/taqsit-logo.svg")
+          Copy-Item assets/taqsit.ico (Join-Path $dist "assets/taqsit.ico")
 
       - name: Package
         shell: pwsh

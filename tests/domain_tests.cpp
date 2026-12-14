@@ -9,6 +9,7 @@
 #include "application/master_data_service.h"
 #include "storage/database.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cstdio>
 #include <fstream>
@@ -131,8 +132,19 @@ int main() {
     Database database(":memory:");
     database.migrate();
     database.migrate();
-    assert(database.scalarInt("PRAGMA user_version;") == 4);
-    assert(database.scalarInt("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';") == 16);
+    assert(database.scalarInt("PRAGMA user_version;") == 5);
+    assert(database.scalarInt("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';") == 18);
+
+    // Standalone debts are independent of beneficiaries/contracts and accept
+    // arbitrary partial payments without an installment schedule.
+    database.execute("INSERT INTO independent_debts(debtor_name,description,original_amount_dzd,created_at) VALUES('Outside customer','Private sale',25000,'2027-01-02');");
+    const auto standaloneDebtId = database.scalarInt("SELECT id FROM independent_debts WHERE debtor_name='Outside customer';");
+    database.execute("INSERT INTO independent_debt_payments(debt_id,receipt_number,paid_at,amount_dzd) VALUES(" +
+        std::to_string(standaloneDebtId) + ",'ID-001','2027-01-10',7000);");
+    database.execute("INSERT INTO independent_debt_payments(debt_id,receipt_number,paid_at,amount_dzd) VALUES(" +
+        std::to_string(standaloneDebtId) + ",'ID-002','2027-04-15',8000);");
+    assert(database.scalarInt("SELECT original_amount_dzd-(SELECT SUM(amount_dzd) FROM independent_debt_payments WHERE debt_id=independent_debts.id) FROM independent_debts WHERE id=" +
+        std::to_string(standaloneDebtId) + ";") == 10000);
 
     database.execute("INSERT INTO beneficiaries(id, beneficiary_number, full_name, registered_at) VALUES (1, 'B-001', 'Test One', '2027-01-01');");
     database.execute("INSERT INTO beneficiaries(id, beneficiary_number, full_name, registered_at) VALUES (2, 'B-002', 'Test Two', '2027-01-01');");
@@ -261,6 +273,11 @@ int main() {
     assert(listedBeneficiaries.size() == 1);
     assert(listedBeneficiaries.front().fullName == "Customer One");
     assert(listedBeneficiaries.front().status == "active");
+    beneficiaries.update(firstBeneficiary.id, "Customer One Corrected", "556", "New Address");
+    listedBeneficiaries = beneficiaries.list();
+    assert(listedBeneficiaries.front().fullName == "Customer One Corrected");
+    assert(listedBeneficiaries.front().phone == "556");
+    assert(masterDb.scalarInt("SELECT COUNT(*) FROM audit_log WHERE entity_type='beneficiary' AND action='updated';") == 1);
     rejected = false;
     try { (void)beneficiaries.create(NewBeneficiary{"Customer Two","","","2027-01-02"}); }
     catch (const std::invalid_argument&) { rejected = true; }
@@ -303,6 +320,30 @@ int main() {
         firstBeneficiary.id,"Paid in full",Money(5000),Money(5000),3,Date{2027,2,1}});
     assert(masterDb.scalarInt("SELECT status='completed' FROM contracts WHERE id=" + std::to_string(cashContract.id) + ";") == 1);
     assert(masterDb.scalarInt("SELECT COUNT(*) FROM installments WHERE contract_id=" + std::to_string(cashContract.id) + " AND status='paid';") == 3);
+
+    const auto editableContract = contracts.create(NewContract{
+        firstBeneficiary.id,"Before correction",Money(5000),Money(0),2,Date{2027,2,15}});
+    contracts.update(editableContract.id, NewContract{firstBeneficiary.id,"",Money(0),Money(1000),2,
+        Date{2027,3,1},{{"Editable item",Money(7000),0}}});
+    assert(masterDb.scalarInt("SELECT total_price_dzd FROM contracts WHERE id=" + std::to_string(editableContract.id) + ";") == 7000);
+    assert(masterDb.scalarInt("SELECT COUNT(*) FROM installments WHERE contract_id=" + std::to_string(editableContract.id) + ";") == 2);
+    auto editableInstallments = contracts.listInstallments(editableContract.id);
+    PaymentService masterPayments(masterDb);
+    masterPayments.postInstallmentPayment({editableInstallments.front().id,"EDIT-RECEIPT-1","2027-03-01",
+        editableInstallments.front().scheduledAmount,"cash","",std::nullopt,std::nullopt});
+    rejected = false;
+    try {
+        contracts.update(editableContract.id, NewContract{firstBeneficiary.id,"",Money(0),Money(1000),2,
+            Date{2027,3,1},{{"Changed amount",Money(8000),0}}});
+    } catch (const std::invalid_argument&) { rejected = true; }
+    assert(rejected);
+    contracts.update(editableContract.id, NewContract{firstBeneficiary.id,"",Money(0),Money(1000),2,
+        Date{2027,3,1},{{"Corrected description",Money(7000),0}}});
+    const auto correctedContracts = contracts.listForBeneficiary(firstBeneficiary.id);
+    const auto corrected = std::find_if(correctedContracts.begin(), correctedContracts.end(),
+        [&](const ContractListItem& item) { return item.id == editableContract.id; });
+    assert(corrected != correctedContracts.end());
+    assert(corrected->itemDescription == "Corrected description");
     rejected = false;
     try { (void)contracts.create(NewContract{firstBeneficiary.id,"Zero price",Money(0),Money(0),1,Date{2027,2,1}}); }
     catch (const std::invalid_argument&) { rejected = true; }
@@ -311,7 +352,7 @@ int main() {
     beneficiaries.close(firstBeneficiary.id,"Customer account closed by operator");
     listedBeneficiaries = beneficiaries.list();
     assert(listedBeneficiaries.front().status == "closed");
-    assert(masterDb.scalarInt("SELECT COUNT(*) FROM contracts WHERE beneficiary_id=1;") == 3);
+    assert(masterDb.scalarInt("SELECT COUNT(*) FROM contracts WHERE beneficiary_id=1;") == 4);
     const auto secondBeneficiary = beneficiaries.create(NewBeneficiary{"Customer Two","","","2027-01-02"});
     assert(secondBeneficiary.beneficiaryNumber == "B-000002");
     rejected = false;
