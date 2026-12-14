@@ -456,14 +456,14 @@ void validateOpenDatabase(sqlite3* db) {
     const int versionStep = sqlite3_step(check);
     const auto version = versionStep == SQLITE_ROW ? sqlite3_column_int(check, 0) : -1;
     sqlite3_finalize(check);
-    if (version < 1 || version > 4)
+    if (version < 1 || version > 5)
         throw std::runtime_error("Backup schema version is unsupported");
 
     if (sqlite3_prepare_v2(db,
         "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN "
         "('app_meta','settings','beneficiaries','contracts','installments','payments',"
         "'shortfall_events','deferred_debts','arrears','payment_allocations','audit_log',"
-        "'installment_adjustments','payment_reversals','contract_items','additional_payments','additional_payment_allocations');",
+        "'installment_adjustments','payment_reversals','contract_items','additional_payments','additional_payment_allocations',\n        'independent_debts','independent_debt_payments');",
         -1, &check, nullptr) != SQLITE_OK)
         throw std::runtime_error("Backup table validation could not be prepared");
     const int tableStep = sqlite3_step(check);
