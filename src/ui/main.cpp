@@ -1228,6 +1228,13 @@ private:
             bindText(5, method->currentData().toString()); bindText(6, notes->text().trimmed());
             const int result = sqlite3_step(statement); sqlite3_finalize(statement);
             if (result != SQLITE_DONE) throw std::runtime_error(sqlite3_errmsg(database_.handle()));
+            sqlite3_stmt* updateStatus = nullptr;
+            const char* statusSql = "UPDATE independent_debts SET status=CASE WHEN (SELECT COALESCE(SUM(amount_dzd),0) FROM independent_debt_payments WHERE debt_id=independent_debts.id)>=original_amount_dzd THEN 'settled' ELSE 'open' END WHERE id=?";
+            if (sqlite3_prepare_v2(database_.handle(), statusSql, -1, &updateStatus, nullptr) == SQLITE_OK) {
+                sqlite3_bind_int64(updateStatus, 1, id);
+                sqlite3_step(updateStatus);
+                sqlite3_finalize(updateStatus);
+            }
             refreshIndependentDebts();
             QMessageBox::information(this, QStringLiteral("تم تسجيل الدفعة"),
                 QStringLiteral("تم تسجيل الدفعة. المتبقي: %1").arg(moneyText(taqsit::Money(remaining - value))));
@@ -2031,6 +2038,7 @@ private:
                 database_.restoreFrom(path.toStdString());
                 refreshBeneficiaries();
                 refreshObligations(static_cast<taqsit::ObligationKind>(obligationKind_->currentData().toInt()));
+                refreshIndependentDebts();
                 refreshDashboard();
                 QMessageBox::information(this, QStringLiteral("اكتملت الاستعادة"), QStringLiteral("تم التحقق من النسخة واستعادة البيانات."));
             } catch (const std::exception& error) { showError(QStringLiteral("فشلت الاستعادة"), error); }
