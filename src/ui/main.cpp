@@ -2130,7 +2130,27 @@ private:
         QDialog dialog(this);
         dialog.setWindowTitle(QStringLiteral("إعدادات التطبيق"));
         dialog.setLayoutDirection(Qt::RightToLeft);
-        auto* form = new QFormLayout(&dialog);
+        dialog.setMinimumSize(980, 620);
+        dialog.resize(1080, 680);
+        auto* dialogLayout = new QVBoxLayout(&dialog);
+        auto* columns = new QGridLayout();
+        columns->setHorizontalSpacing(18);
+        columns->setVerticalSpacing(10);
+        auto* generalBox = new QGroupBox(QStringLiteral("الإعدادات العامة"), &dialog);
+        auto* agencyBox = new QGroupBox(QStringLiteral("بيانات الوكالة والشعار"), &dialog);
+        auto* securityBox = new QGroupBox(QStringLiteral("حماية البرنامج"), &dialog);
+        auto* generalForm = new QFormLayout(generalBox);
+        auto* agencyForm = new QFormLayout(agencyBox);
+        auto* securityForm = new QFormLayout(securityBox);
+        generalForm->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
+        agencyForm->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
+        securityForm->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
+        columns->addWidget(generalBox, 0, 0);
+        columns->addWidget(agencyBox, 0, 1, 2, 1);
+        columns->addWidget(securityBox, 1, 0);
+        columns->setColumnStretch(0, 1);
+        columns->setColumnStretch(1, 1);
+        dialogLayout->addLayout(columns, 1);
         auto* limit = new QSpinBox(&dialog);
         auto* interestRate = new QDoubleSpinBox(&dialog);
         interestRate->setRange(0.0, 1000.0);
@@ -2140,10 +2160,10 @@ private:
         limit->setRange(1, 1000000);
         limit->setValue(static_cast<int>(database_.scalarInt(
             "SELECT CAST(COALESCE((SELECT value FROM settings WHERE key='active_beneficiary_limit'),'1000') AS INTEGER);")));
-        form->addRow(QStringLiteral("الحد الأقصى للمستفيدين النشطين"), limit);
-        form->addRow(QStringLiteral("نسبة فائدة التقسيط الافتراضية"), interestRate);
+        generalForm->addRow(QStringLiteral("الحد الأقصى للمستفيدين النشطين"), limit);
+        generalForm->addRow(QStringLiteral("نسبة فائدة التقسيط الافتراضية"), interestRate);
 
-        form->addRow(new QLabel(QStringLiteral("بيانات الوكالة التي تظهر في الوصولات والتقارير"), &dialog));
+        agencyForm->addRow(new QLabel(QStringLiteral("البيانات التي تظهر في الوصولات والتقارير"), &dialog));
         auto* agencyName = new QLineEdit(settingValue(QStringLiteral("agency_name")), &dialog);
         auto* agencyOwner = new QLineEdit(settingValue(QStringLiteral("agency_owner")), &dialog);
         auto* agencyRegistration = new QLineEdit(settingValue(QStringLiteral("agency_registration")), &dialog);
@@ -2156,12 +2176,12 @@ private:
         agencyAddress->setPlaceholderText(QStringLiteral("العنوان الكامل"));
         agencyPhone->setPlaceholderText(QStringLiteral("رقم الهاتف"));
         agencyEmail->setPlaceholderText(QStringLiteral("البريد الإلكتروني"));
-        form->addRow(QStringLiteral("اسم الوكالة"), agencyName);
-        form->addRow(QStringLiteral("صاحب الوكالة / الشخص المعنوي"), agencyOwner);
-        form->addRow(QStringLiteral("رقم السجل التجاري"), agencyRegistration);
-        form->addRow(QStringLiteral("العنوان"), agencyAddress);
-        form->addRow(QStringLiteral("الهاتف"), agencyPhone);
-        form->addRow(QStringLiteral("البريد الإلكتروني"), agencyEmail);
+        agencyForm->addRow(QStringLiteral("اسم الوكالة"), agencyName);
+        agencyForm->addRow(QStringLiteral("صاحب الوكالة / الشخص المعنوي"), agencyOwner);
+        agencyForm->addRow(QStringLiteral("رقم السجل التجاري"), agencyRegistration);
+        agencyForm->addRow(QStringLiteral("العنوان"), agencyAddress);
+        agencyForm->addRow(QStringLiteral("الهاتف"), agencyPhone);
+        agencyForm->addRow(QStringLiteral("البريد الإلكتروني"), agencyEmail);
 
         // The logo always occupies a fixed, non-growing preview slot. The same contain-fit
         // rule is used in print HTML so the logo cannot push or overlap agency text.
@@ -2200,7 +2220,7 @@ private:
         logoPanel->addWidget(logoPreview, 0, Qt::AlignRight);
         logoPanel->addWidget(logoGuidance);
         logoPanel->addLayout(logoActions);
-        form->addRow(QStringLiteral("شعار الوكالة"), logoPanel);
+        agencyForm->addRow(QStringLiteral("شعار الوكالة"), logoPanel);
         connect(chooseLogo, &QPushButton::clicked, &dialog, [&] {
             const QString path = QFileDialog::getOpenFileName(&dialog, QStringLiteral("اختيار شعار الوكالة"),
                 QDir::homePath(), QStringLiteral("صور PNG أو JPG (*.png *.jpg *.jpeg)"));
@@ -2255,13 +2275,13 @@ private:
         currentPassword->setEchoMode(QLineEdit::Password);
         newPassword->setEchoMode(QLineEdit::Password);
         confirmPassword->setEchoMode(QLineEdit::Password);
-        form->addRow(new QLabel(QStringLiteral("حماية البرنامج"), &dialog));
-        form->addRow(QStringLiteral("اسم المستخدم"), username);
-        form->addRow(QStringLiteral("كلمة المرور الحالية (للتغيير)"), currentPassword);
-        form->addRow(QStringLiteral("كلمة المرور الجديدة"), newPassword);
-        form->addRow(QStringLiteral("تأكيد كلمة المرور الجديدة"), confirmPassword);
+        securityForm->addRow(new QLabel(QStringLiteral("بيانات الدخول"), &dialog));
+        securityForm->addRow(QStringLiteral("اسم المستخدم"), username);
+        securityForm->addRow(QStringLiteral("كلمة المرور الحالية (للتغيير)"), currentPassword);
+        securityForm->addRow(QStringLiteral("كلمة المرور الجديدة"), newPassword);
+        securityForm->addRow(QStringLiteral("تأكيد كلمة المرور الجديدة"), confirmPassword);
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
-        form->addRow(buttons);
+        dialogLayout->addWidget(buttons);
         connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
         connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
         if (dialog.exec() != QDialog::Accepted) return;
