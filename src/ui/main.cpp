@@ -360,10 +360,41 @@ public:
         obligationsSummary_ = new QLabel(this);
         obligationsSummary_->setStyleSheet(QStringLiteral("color: #315875; font-weight: 700; padding: 3px 4px;"));
         root->addWidget(obligationsSummary_);
+
+        auto* independentHeader = new QHBoxLayout();
+        auto* independentTitle = new QLabel(QStringLiteral("الديون المستقلة — خارج عقود التقسيط"));
+        independentTitle->setStyleSheet(QStringLiteral("font-size: 13pt; font-weight: 800; color: #315875;"));
+        auto* addIndependentDebtButton = new QPushButton(QStringLiteral("إضافة دين مستقل"));
+        auto* payIndependentDebtButton = new QPushButton(QStringLiteral("تسجيل دفعة"));
+        auto* printIndependentDebtsButton = new QPushButton(QStringLiteral("طباعة الديون"));
+        independentHeader->addWidget(independentTitle);
+        independentHeader->addStretch();
+        independentHeader->addWidget(addIndependentDebtButton);
+        independentHeader->addWidget(payIndependentDebtButton);
+        independentHeader->addWidget(printIndependentDebtsButton);
+        root->addLayout(independentHeader);
+        independentDebtFilter_ = new QLineEdit(this);
+        independentDebtFilter_->setPlaceholderText(QStringLiteral("ابحث باسم المدين أو وصف الدين..."));
+        root->addWidget(independentDebtFilter_);
+        independentDebtsTable_ = makeTable({QStringLiteral("المدين"), QStringLiteral("بيان الدين"),
+            QStringLiteral("تاريخ التسجيل"), QStringLiteral("المبلغ الأصلي"),
+            QStringLiteral("المسدد"), QStringLiteral("المتبقي"), QStringLiteral("الحالة")});
+        independentDebtsTable_->setSelectionMode(QAbstractItemView::ExtendedSelection);
+        root->addWidget(independentDebtsTable_);
+        independentDebtsSummary_ = new QLabel(this);
+        independentDebtsSummary_->setStyleSheet(QStringLiteral("color:#315875;font-weight:700;padding:4px;"));
+        root->addWidget(independentDebtsSummary_);
         connect(obligationKind_, qOverload<int>(&QComboBox::currentIndexChanged), this,
             [this] { refreshObligations(static_cast<taqsit::ObligationKind>(obligationKind_->currentData().toInt())); });
         connect(settleButton, &QPushButton::clicked, this,
             [this] { settleObligation(static_cast<taqsit::ObligationKind>(obligationKind_->currentData().toInt())); });
+
+        connect(addIndependentDebtButton, &QPushButton::clicked, this, [this] { addIndependentDebt(); });
+        connect(payIndependentDebtButton, &QPushButton::clicked, this, [this] { postIndependentDebtPayment(); });
+        connect(printIndependentDebtsButton, &QPushButton::clicked, this, [this] { printIndependentDebts(); });
+        connect(independentDebtFilter_, &QLineEdit::textChanged, this, [this](const QString& value) {
+            applyTableFilter(independentDebtsTable_, value, 0, 1);
+        });
 
         connect(addBeneficiaryAction, &QAction::triggered, this, [this] { addBeneficiary(); });
         connect(archiveBeneficiaryAction, &QAction::triggered, this, [this] { archiveBeneficiary(); });
@@ -458,11 +489,18 @@ public:
         auto* obligationsLayout = new QVBoxLayout(obligationsPage);
         obligationsLayout->setContentsMargins(18, 14, 18, 18);
         obligationsLayout->setSpacing(10);
-        while (root->count() > 0) moveRootItem(obligationsLayout, obligationsPage);
+        for (int i = 0; i < 5; ++i) moveRootItem(obligationsLayout, obligationsPage);
+
+        auto* independentDebtsPage = new QWidget(tabs);
+        auto* independentDebtsLayout = new QVBoxLayout(independentDebtsPage);
+        independentDebtsLayout->setContentsMargins(18, 14, 18, 18);
+        independentDebtsLayout->setSpacing(10);
+        while (root->count() > 0) moveRootItem(independentDebtsLayout, independentDebtsPage);
 
         tabs->addTab(beneficiariesPage, style()->standardIcon(QStyle::SP_DirHomeIcon), QStringLiteral("المستفيدون"));
         tabs->addTab(contractsPage, style()->standardIcon(QStyle::SP_FileDialogDetailedView), QStringLiteral("العقود والأقساط"));
         tabs->addTab(obligationsPage, style()->standardIcon(QStyle::SP_MessageBoxWarning), QStringLiteral("الديون والمتأخرات"));
+        tabs->addTab(independentDebtsPage, style()->standardIcon(QStyle::SP_DialogOpenButton), QStringLiteral("الديون المستقلة"));
 
         windowLayout->removeWidget(scroll);
         QWidget* oldContent = scroll->takeWidget();
@@ -473,6 +511,7 @@ public:
 
         refreshBeneficiaries();
         refreshObligations(taqsit::ObligationKind::DeferredDebt);
+        refreshIndependentDebts();
         refreshDashboard();
         // Refresh once the window has entered the event loop; this avoids a stale
         // first paint of the obligations table on some Windows Qt builds.
@@ -1048,6 +1087,210 @@ private:
         }
     }
 
+
+    void refreshIndependentDebts() {
+        sqlite3_stmt* statement = nullptr;
+        const char* sql =
+            "SELECT d.id,d.debtor_name,d.description,d.created_at,d.original_amount_dzd,d.status,"
+            "COALESCE((SELECT SUM(p.amount_dzd) FROM independent_debt_payments p WHERE p.debt_id=d.id),0) "
+            "FROM independent_debts d ORDER BY d.id DESC";
+        if (sqlite3_prepare_v2(database_.handle(), sql, -1, &statement, nullptr) != SQLITE_OK)
+            throw std::runtime_error(sqlite3_errmsg(database_.handle()));
+        independentDebtsTable_->setRowCount(0);
+        std::int64_t totalRemaining = 0, totalOriginal = 0, totalPaid = 0;
+        int row = 0;
+        while (sqlite3_step(statement) == SQLITE_ROW) {
+            const auto id = sqlite3_column_int64(statement, 0);
+            const auto textAt = [statement](int col) {
+                const auto* value = sqlite3_column_text(statement, col);
+                return QString::fromUtf8(value ? reinterpret_cast<const char*>(value) : "");
+            };
+            const auto original = sqlite3_column_int64(statement, 4);
+            const auto paid = sqlite3_column_int64(statement, 6);
+            const auto remaining = qMax<qlonglong>(0, original - paid);
+            independentDebtsTable_->insertRow(row);
+            auto* debtor = new QTableWidgetItem(textAt(1));
+            debtor->setData(Qt::UserRole, static_cast<qlonglong>(id));
+            independentDebtsTable_->setItem(row, 0, debtor);
+            independentDebtsTable_->setItem(row, 1, new QTableWidgetItem(textAt(2)));
+            independentDebtsTable_->setItem(row, 2, new QTableWidgetItem(textAt(3)));
+            independentDebtsTable_->setItem(row, 3, new QTableWidgetItem(moneyText(taqsit::Money(original))));
+            independentDebtsTable_->setItem(row, 4, new QTableWidgetItem(moneyText(taqsit::Money(paid))));
+            auto* balance = new QTableWidgetItem(moneyText(taqsit::Money(remaining)));
+            balance->setData(Qt::UserRole, remaining);
+            independentDebtsTable_->setItem(row, 5, balance);
+            independentDebtsTable_->setItem(row, 6, new QTableWidgetItem(remaining == 0
+                ? QStringLiteral("مسدد") : QStringLiteral("مفتوح")));
+            totalOriginal += original; totalPaid += paid; totalRemaining += remaining;
+            ++row;
+        }
+        sqlite3_finalize(statement);
+        applyTableFilter(independentDebtsTable_, independentDebtFilter_->text(), 0, 1);
+        independentDebtsSummary_->setText(QStringLiteral("عدد الديون: %1 | الأصل: %2 | المسدد: %3 | المتبقي: %4")
+            .arg(row).arg(moneyText(taqsit::Money(totalOriginal)))
+            .arg(moneyText(taqsit::Money(totalPaid))).arg(moneyText(taqsit::Money(totalRemaining))));
+    }
+
+    void addIndependentDebt() {
+        QDialog dialog(this);
+        dialog.setWindowTitle(QStringLiteral("إضافة دين مستقل"));
+        dialog.setLayoutDirection(Qt::RightToLeft);
+        auto* form = new QFormLayout(&dialog);
+        auto* debtor = new QLineEdit(&dialog);
+        auto* description = new QLineEdit(&dialog);
+        auto* amount = new QLineEdit(&dialog);
+        auto* date = new QDateEdit(QDate::currentDate(), &dialog);
+        date->setCalendarPopup(true);
+        date->setDisplayFormat(QStringLiteral("yyyy-MM-dd"));
+        auto* notes = new QLineEdit(&dialog);
+        form->addRow(QStringLiteral("اسم المدين *"), debtor);
+        form->addRow(QStringLiteral("بيان الدين *"), description);
+        form->addRow(QStringLiteral("المبلغ الأصلي (دج) *"), amount);
+        form->addRow(QStringLiteral("تاريخ الدين"), date);
+        form->addRow(QStringLiteral("ملاحظات"), notes);
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+        form->addRow(buttons);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        if (dialog.exec() != QDialog::Accepted) return;
+        try {
+            const auto name = debtor->text().trimmed(), detail = description->text().trimmed();
+            const auto value = readAmount(amount, QStringLiteral("المبلغ"));
+            if (name.isEmpty() || detail.isEmpty() || value <= 0)
+                throw std::invalid_argument("اسم المدين وبيان الدين ومبلغ أكبر من صفر مطلوبة.");
+            sqlite3_stmt* statement = nullptr;
+            const char* sql = "INSERT INTO independent_debts(debtor_name,description,original_amount_dzd,created_at,notes) VALUES(?,?,?,?,?)";
+            if (sqlite3_prepare_v2(database_.handle(), sql, -1, &statement, nullptr) != SQLITE_OK)
+                throw std::runtime_error(sqlite3_errmsg(database_.handle()));
+            const auto bindText = [statement](int index, const QString& value) {
+                const auto bytes = value.toUtf8();
+                sqlite3_bind_text(statement, index, bytes.constData(), bytes.size(), SQLITE_TRANSIENT);
+            };
+            bindText(1, name); bindText(2, detail); sqlite3_bind_int64(statement, 3, value);
+            bindText(4, date->date().toString(Qt::ISODate)); bindText(5, notes->text().trimmed());
+            const int result = sqlite3_step(statement); sqlite3_finalize(statement);
+            if (result != SQLITE_DONE) throw std::runtime_error(sqlite3_errmsg(database_.handle()));
+            refreshIndependentDebts();
+            QMessageBox::information(this, QStringLiteral("تم التسجيل"), QStringLiteral("تمت إضافة الدين المستقل."));
+        } catch (const std::exception& error) { showError(QStringLiteral("تعذر إضافة الدين"), error); }
+    }
+
+    void postIndependentDebtPayment() {
+        const int row = independentDebtsTable_->currentRow();
+        if (row < 0 || !independentDebtsTable_->item(row, 0)) {
+            QMessageBox::information(this, QStringLiteral("اختر ديناً"), QStringLiteral("حدد الدين المراد تسجيل دفعة له."));
+            return;
+        }
+        const auto id = independentDebtsTable_->item(row, 0)->data(Qt::UserRole).toLongLong();
+        const auto remaining = independentDebtsTable_->item(row, 5)->data(Qt::UserRole).toLongLong();
+        if (remaining <= 0) {
+            QMessageBox::information(this, QStringLiteral("دين مسدد"), QStringLiteral("هذا الدين مسدد بالكامل."));
+            return;
+        }
+        QDialog dialog(this);
+        dialog.setWindowTitle(QStringLiteral("دفعة على دين مستقل"));
+        dialog.setLayoutDirection(Qt::RightToLeft);
+        auto* form = new QFormLayout(&dialog);
+        auto* amount = new QLineEdit(&dialog);
+        auto* receipt = new QLineEdit(QStringLiteral("ID-%1").arg(QDateTime::currentDateTime().toString("yyyyMMddHHmmss")), &dialog);
+        auto* date = new QDateEdit(QDate::currentDate(), &dialog);
+        date->setCalendarPopup(true); date->setDisplayFormat(QStringLiteral("yyyy-MM-dd"));
+        auto* method = new QComboBox(&dialog);
+        method->addItem(QStringLiteral("نقداً"), QStringLiteral("cash"));
+        method->addItem(QStringLiteral("تحويل"), QStringLiteral("transfer"));
+        method->addItem(QStringLiteral("شيك"), QStringLiteral("cheque"));
+        auto* notes = new QLineEdit(&dialog);
+        form->addRow(QStringLiteral("المتبقي"), new QLabel(moneyText(taqsit::Money(remaining))));
+        form->addRow(QStringLiteral("مبلغ الدفعة (دج)"), amount);
+        form->addRow(QStringLiteral("رقم الوصل"), receipt);
+        form->addRow(QStringLiteral("التاريخ"), date);
+        form->addRow(QStringLiteral("طريقة الدفع"), method);
+        form->addRow(QStringLiteral("ملاحظات"), notes);
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+        form->addRow(buttons);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        if (dialog.exec() != QDialog::Accepted) return;
+        try {
+            const auto value = readAmount(amount, QStringLiteral("مبلغ الدفعة"));
+            if (value <= 0 || value > remaining) throw std::invalid_argument("يجب أن تكون الدفعة أكبر من صفر ولا تتجاوز المتبقي.");
+            if (receipt->text().trimmed().isEmpty()) throw std::invalid_argument("رقم الوصل مطلوب.");
+            sqlite3_stmt* statement = nullptr;
+            const char* sql = "INSERT INTO independent_debt_payments(debt_id,receipt_number,paid_at,amount_dzd,payment_method,notes) VALUES(?,?,?,?,?,?)";
+            if (sqlite3_prepare_v2(database_.handle(), sql, -1, &statement, nullptr) != SQLITE_OK)
+                throw std::runtime_error(sqlite3_errmsg(database_.handle()));
+            const auto bindText = [statement](int index, const QString& value) {
+                const auto bytes = value.toUtf8();
+                sqlite3_bind_text(statement, index, bytes.constData(), bytes.size(), SQLITE_TRANSIENT);
+            };
+            sqlite3_bind_int64(statement, 1, id); bindText(2, receipt->text().trimmed());
+            bindText(3, date->date().toString(Qt::ISODate)); sqlite3_bind_int64(statement, 4, value);
+            bindText(5, method->currentData().toString()); bindText(6, notes->text().trimmed());
+            const int result = sqlite3_step(statement); sqlite3_finalize(statement);
+            if (result != SQLITE_DONE) throw std::runtime_error(sqlite3_errmsg(database_.handle()));
+            refreshIndependentDebts();
+            QMessageBox::information(this, QStringLiteral("تم تسجيل الدفعة"),
+                QStringLiteral("تم تسجيل الدفعة. المتبقي: %1").arg(moneyText(taqsit::Money(remaining - value))));
+        } catch (const std::exception& error) { showError(QStringLiteral("تعذر تسجيل الدفعة"), error); }
+    }
+
+    void printIndependentDebts() {
+        const auto selected = independentDebtsTable_->selectionModel()->selectedRows();
+        const bool selectedOnly = !selected.isEmpty();
+        QString rowsHtml;
+        std::int64_t originalTotal = 0, paidTotal = 0, remainingTotal = 0;
+        sqlite3_stmt* debt = nullptr;
+        sqlite3_stmt* payment = nullptr;
+        const char* debtSql = "SELECT id,debtor_name,description,created_at,original_amount_dzd,notes FROM independent_debts WHERE id=?";
+        const char* paySql = "SELECT receipt_number,paid_at,amount_dzd,payment_method,notes FROM independent_debt_payments WHERE debt_id=? ORDER BY paid_at,id";
+        for (int row = 0; row < independentDebtsTable_->rowCount(); ++row) {
+            if (independentDebtsTable_->isRowHidden(row)) continue;
+            if (selectedOnly && !independentDebtsTable_->selectionModel()->isRowSelected(row, QModelIndex())) continue;
+            const auto id = independentDebtsTable_->item(row, 0)->data(Qt::UserRole).toLongLong();
+            if (sqlite3_prepare_v2(database_.handle(), debtSql, -1, &debt, nullptr) != SQLITE_OK) break;
+            sqlite3_bind_int64(debt, 1, id);
+            if (sqlite3_step(debt) != SQLITE_ROW) { sqlite3_finalize(debt); debt=nullptr; continue; }
+            const auto field = [debt](int col) {
+                const auto* v=sqlite3_column_text(debt,col);
+                return QString::fromUtf8(v ? reinterpret_cast<const char*>(v) : "").toHtmlEscaped();
+            };
+            const auto original = sqlite3_column_int64(debt,4);
+            const auto debtorName=field(1), detail=field(2), created=field(3), notes=field(5);
+            rowsHtml += QStringLiteral("<tr><td>%1</td><td>%2</td><td>%3</td><td>%4</td><td>%5</td></tr>")
+                .arg(debtorName,detail,created,QString::number(original),notes);
+            sqlite3_finalize(debt); debt=nullptr;
+            sqlite3_prepare_v2(database_.handle(), "SELECT COALESCE(SUM(amount_dzd),0) FROM independent_debt_payments WHERE debt_id=?", -1, &payment, nullptr);
+            sqlite3_bind_int64(payment,1,id); sqlite3_step(payment);
+            const auto paid=sqlite3_column_int64(payment,0); sqlite3_finalize(payment); payment=nullptr;
+            originalTotal += original; paidTotal += paid; remainingTotal += qMax<qlonglong>(0,original-paid);
+            rowsHtml += QStringLiteral("<tr><td colspan='5'><b>دفعات الدين:</b></td></tr>");
+            sqlite3_prepare_v2(database_.handle(), paySql, -1, &payment, nullptr);
+            sqlite3_bind_int64(payment,1,id);
+            while(sqlite3_step(payment)==SQLITE_ROW) {
+                const auto pfield=[payment](int col) {
+                    const auto* v=sqlite3_column_text(payment,col);
+                    return QString::fromUtf8(v ? reinterpret_cast<const char*>(v) : "").toHtmlEscaped();
+                };
+                rowsHtml += QStringLiteral("<tr><td>%1</td><td>%2</td><td>%3 دج</td><td>%4</td><td>%5</td></tr>")
+                    .arg(pfield(0),pfield(1),QString::number(sqlite3_column_int64(payment,2)),pfield(3),pfield(4));
+            }
+            sqlite3_finalize(payment); payment=nullptr;
+        }
+        const QString html = QStringLiteral(
+            "<html><head><meta charset='utf-8'><style>body{font-family:Arial,Tahoma;direction:rtl;color:#243247}"
+            "table{width:100%;border-collapse:collapse}td,th{border:1px solid #cbd5df;padding:7px;text-align:right}"
+            "th{background:#eaf0f6}</style></head><body>%1<h2 align='center'>كشف الديون المستقلة %2</h2>"
+            "<p>عدد الديون: %3 | أصل الديون: %4 دج | المسدد: %5 دج | المتبقي: %6 دج</p>"
+            "<table><tr><th>المدين / رقم الوصل</th><th>البيان / التاريخ</th><th>المبلغ</th><th>الطريقة</th><th>ملاحظات</th></tr>%7</table></body></html>")
+            .arg(agencyHeaderHtml(), selectedOnly ? QStringLiteral("— المحددة") : QString(),
+                 QString::number(selectedOnly ? selected.size() : independentDebtsTable_->rowCount()),
+                 QString::number(originalTotal),QString::number(paidTotal),QString::number(remainingTotal),rowsHtml);
+        if (rowsHtml.isEmpty()) {
+            QMessageBox::information(this, QStringLiteral("لا توجد ديون"), QStringLiteral("لا توجد ديون مطابقة للطباعة."));
+            return;
+        }
+        printHtml(QStringLiteral("كشف الديون المستقلة"), html);
+    }
 
     void openPaymentHistory() {
         QDialog dialog(this);
@@ -2122,6 +2365,9 @@ private:
     QTableWidget* obligationsTable_ = nullptr;
     QLineEdit* obligationFilter_ = nullptr;
     QComboBox* obligationKind_ = nullptr;
+    QTableWidget* independentDebtsTable_ = nullptr;
+    QLineEdit* independentDebtFilter_ = nullptr;
+    QLabel* independentDebtsSummary_ = nullptr;
     QLabel* dashboardLabel_ = nullptr;
     QLabel* obligationsSummary_ = nullptr;
 };
