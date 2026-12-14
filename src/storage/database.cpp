@@ -285,6 +285,31 @@ INSERT INTO settings(key,value) VALUES('default_interest_rate_basis_points','0')
     ON CONFLICT(key) DO NOTHING;
 )SQL";
 
+const char* kMigration5 = R"SQL(
+CREATE TABLE independent_debts (
+    id INTEGER PRIMARY KEY,
+    debtor_name TEXT NOT NULL CHECK(length(trim(debtor_name)) > 0),
+    description TEXT NOT NULL CHECK(length(trim(description)) > 0),
+    original_amount_dzd INTEGER NOT NULL CHECK(original_amount_dzd > 0),
+    created_at TEXT NOT NULL,
+    notes TEXT,
+    status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','settled','cancelled'))
+);
+CREATE INDEX idx_independent_debts_status ON independent_debts(status, created_at);
+CREATE TABLE independent_debt_payments (
+    id INTEGER PRIMARY KEY,
+    debt_id INTEGER NOT NULL REFERENCES independent_debts(id),
+    receipt_number TEXT NOT NULL UNIQUE,
+    paid_at TEXT NOT NULL,
+    amount_dzd INTEGER NOT NULL CHECK(amount_dzd > 0),
+    payment_method TEXT NOT NULL DEFAULT 'cash',
+    notes TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_independent_debt_payments_debt_date
+    ON independent_debt_payments(debt_id, paid_at, id);
+)SQL";
+
 std::string errorMessage(sqlite3* db, const std::string& prefix) {
     return prefix + ": " + (db ? sqlite3_errmsg(db) : "SQLite unavailable");
 }
@@ -334,7 +359,7 @@ std::int64_t Database::scalarInt(const std::string& sql) const {
 
 void Database::migrate() {
     auto version = scalarInt("PRAGMA user_version;");
-    if (version > 4) throw std::runtime_error("Database schema is newer than this Taqsit build");
+    if (version > 5) throw std::runtime_error("Database schema is newer than this Taqsit build");
     if (version == 0) {
         execute("BEGIN IMMEDIATE;");
         try {
@@ -374,6 +399,18 @@ void Database::migrate() {
         try {
             execute(kMigration4);
             execute("PRAGMA user_version = 4;");
+            execute("COMMIT;");
+            version = 4;
+        } catch (...) {
+            try { execute("ROLLBACK;"); } catch (...) {}
+            throw;
+        }
+    }
+    if (version < 5) {
+        execute("BEGIN IMMEDIATE;");
+        try {
+            execute(kMigration5);
+            execute("PRAGMA user_version = 5;");
             execute("COMMIT;");
         } catch (...) {
             try { execute("ROLLBACK;"); } catch (...) {}
@@ -432,7 +469,7 @@ void validateOpenDatabase(sqlite3* db) {
     const int tableStep = sqlite3_step(check);
     const auto tableCount = tableStep == SQLITE_ROW ? sqlite3_column_int(check, 0) : 0;
     sqlite3_finalize(check);
-    const int expectedTables = version == 1 ? 11 : (version == 2 ? 12 : (version == 3 ? 13 : 16));
+    const int expectedTables = version == 1 ? 11 : (version == 2 ? 12 : (version == 3 ? 13 : (version == 4 ? 16 : 18)));
     if (tableCount != expectedTables) throw std::runtime_error("Backup does not contain the complete Taqsit schema for its version");
 }
 } // namespace
