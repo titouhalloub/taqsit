@@ -132,8 +132,19 @@ int main() {
     Database database(":memory:");
     database.migrate();
     database.migrate();
-    assert(database.scalarInt("PRAGMA user_version;") == 4);
-    assert(database.scalarInt("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';") == 16);
+    assert(database.scalarInt("PRAGMA user_version;") == 5);
+    assert(database.scalarInt("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';") == 18);
+
+    // Standalone debts are independent of beneficiaries/contracts and accept
+    // arbitrary partial payments without an installment schedule.
+    database.execute("INSERT INTO independent_debts(debtor_name,description,original_amount_dzd,created_at) VALUES('Outside customer','Private sale',25000,'2027-01-02');");
+    const auto standaloneDebtId = database.scalarInt("SELECT id FROM independent_debts WHERE debtor_name='Outside customer';");
+    database.execute("INSERT INTO independent_debt_payments(debt_id,receipt_number,paid_at,amount_dzd) VALUES(" +
+        std::to_string(standaloneDebtId) + ",'ID-001','2027-01-10',7000);");
+    database.execute("INSERT INTO independent_debt_payments(debt_id,receipt_number,paid_at,amount_dzd) VALUES(" +
+        std::to_string(standaloneDebtId) + ",'ID-002','2027-04-15',8000);");
+    assert(database.scalarInt("SELECT original_amount_dzd-(SELECT SUM(amount_dzd) FROM independent_debt_payments WHERE debt_id=independent_debts.id) FROM independent_debts WHERE id=" +
+        std::to_string(standaloneDebtId) + ";") == 10000);
 
     database.execute("INSERT INTO beneficiaries(id, beneficiary_number, full_name, registered_at) VALUES (1, 'B-001', 'Test One', '2027-01-01');");
     database.execute("INSERT INTO beneficiaries(id, beneficiary_number, full_name, registered_at) VALUES (2, 'B-002', 'Test Two', '2027-01-01');");
